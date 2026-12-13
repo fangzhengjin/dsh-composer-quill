@@ -4,7 +4,10 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
   let path = 'main'
   let head = ''
   let mode = null
-  const marker = /^rewrite\s*:\s*/i
+  const marker = /^rewrite\s*[:：]\s*/i
+  // A control word or legacy JSON wrapper may declare a rewrite. Wait for
+  // the parser to choose the authoritative mode before making it actionable.
+  const structured = /^(?:[a-z]{4,12}\s*[:：]|\{|\x60{3})/i
   function emit(text) {
     if (text !== '') send('delta', { text })
   }
@@ -14,7 +17,7 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
       return
     }
     const cleaned = head.trimStart()
-    mode = marker.test(cleaned) ? 'full' : 'append'
+    mode = structured.test(cleaned) ? 'full' : 'append'
     send('start', { mode })
     emit(cleaned.replace(marker, ''))
     head = ''
@@ -42,7 +45,7 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
       if (mode !== null) return emit(delta)
       head += delta
       const lead = head.trimStart()
-      if (marker.test(lead) || lead.length >= 12) decide()
+      if (marker.test(lead) || (lead.length >= 12 && !/^[a-z]{4,12}\s*$/i.test(lead))) decide()
     }
   }
 
@@ -56,6 +59,13 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
       }
     }
     if (path === 'main' && mode === null) decide()
+  }
+
+  function retry() {
+    // Forget both undecided bytes and anything already painted by this attempt.
+    head = ''
+    if (mode !== null) send('retract', { mode: 'append' })
+    mode = null
   }
 
   function fallback() {
@@ -77,7 +87,7 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
     send('done', result.fallback ? { fallback: result.fallback } : { mode: finalMode })
   }
 
-  return { start, finishFirst, fallback, finish, get path() { return path } }
+  return { start, finishFirst, retry, fallback, finish, get path() { return path } }
 }
 
 /** Replay a cached compose result as the stream the browser expects. */

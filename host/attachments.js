@@ -1,3 +1,5 @@
+import { maskSecrets } from './redact.js'
+
 import { open as openAsync } from 'node:fs/promises'
 
 /**
@@ -32,7 +34,7 @@ export function normalizeAttachments(raw) {
     // Why there is no receipt matters: still uploading, refused, or unknown.
     const status = item.status === 'ready' || item.status === 'uploading' || item.status === 'error' ? item.status : 'missing'
     const receiptId = typeof item.receiptId === 'string' ? item.receiptId.slice(0, MAX_RECEIPT_CHARS) : ''
-    const name = typeof item.name === 'string' ? item.name.slice(0, MAX_ATTACHMENT_NAME) : ''
+    const name = typeof item.name === 'string' ? maskSecrets(item.name).slice(0, MAX_ATTACHMENT_NAME) : ''
     const bytes = typeof item.bytes === 'number' && Number.isFinite(item.bytes) && item.bytes > 0 ? Math.floor(item.bytes) : 0
     out.push({ kind, name, bytes, receiptId, status })
   }
@@ -78,7 +80,7 @@ const ATTACHMENT_NAME_MAX = 80
 export function safeName(name) {
   const raw = typeof name === 'string' ? name : ''
   if (raw === '') return ''
-  const flat = raw
+  const flat = maskSecrets(raw)
     .replace(/[\u0000-\u001f\u007f]+/g, ' ')
     .replace(/["\u201c\u201d]/g, "'")
     .replace(/\s+/g, ' ')
@@ -128,7 +130,7 @@ export async function readFileInsight(store, ref) {
     // A NUL byte in the head means the file is not text at all: its name and size are
     // the whole truth, and the note says so instead of quoting binary garbage.
     if (slice.includes(0)) return null
-    const text = slice.toString('utf8')
+    const text = maskSecrets(slice.toString('utf8'))
     const bytes = declared ?? bytesRead
     if (bytes <= SMALL_FILE_MAX_BYTES) {
       const characters = Array.from(text)

@@ -31,7 +31,7 @@ With a draft in the composer, you can also press `Ctrl+Shift+Space` to request a
 | Task | Where it appears | What accepting does |
 | --- | --- | --- |
 | Continue a draft | Pause mid-draft to see the remaining text in grey. | Adds the remaining text to your draft. |
-| Rewrite a draft | When a rewrite is available, the composer header previews the revised draft. | Replaces the draft with the revision. |
+| Rewrite a draft | The composer header offers a rewrite only after final validation. | Replaces the draft with the revision. |
 | Ask a follow-up | An empty composer can offer candidates after a turn ends or when you return to a session with conversation history. | Puts your chosen candidate into the empty draft. |
 | Complete from history | Start typing the opening of an earlier message you sent in the current session. | Appends the remaining text from history without calling a model. |
 
@@ -48,7 +48,7 @@ Change the accept, dismiss, and manual request shortcuts in **Settings → Quill
 
 ## Settings and usage
 
-Open **Settings → Quill** to toggle Next message and Completion independently. Manual mode makes model-backed suggestions available through the shortcut. Usage shows today's and lifetime calls, tokens, estimated costs, and recent acceptance activity by session.
+Open **Settings → Quill** to toggle Next message and Completion independently. In manual mode, use the shortcut or click Retry. Acceptance and failure never trigger a new request automatically. A single request may require multiple model calls, each counted in Usage. Usage shows today's and lifetime calls, tokens, estimated costs, and recent acceptance activity by session.
 
 ![Quill settings in DSH, showing the suggestion switches and shortcuts in Chinese](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/settings.png)
 
@@ -75,7 +75,7 @@ Open **Settings → Quill** to toggle Next message and Completion independently.
 
 For bug reports, use **Settings → Quill → Diagnostics** to copy the versions, client revision, install source, and load status. If Quill settings are missing, include your DSH and Quill versions and how you installed the plugin.
 
-Model requests use the route configured in DSH and may include your draft, relevant conversation, and supported attachments. The suggestion cache, usage ledger, and diagnostic log are stored locally. The suggestion cache contains suggestion text. Remove private details before sharing logs. [Security notes](SECURITY.md) · [Logging and development](docs/DEVELOPMENT.md) · [Report an issue](https://github.com/yugyq/dsh-composer-quill/issues)
+Model requests use the route configured in DSH and may include your draft, relevant conversation, and supported attachments. Quill masks common credential patterns in filenames and text excerpts. Images are sent without redaction. Browser storage retains appended text and next-message candidates. The local host cache can still contain full rewrites. Remove private details before sharing logs. [Security notes](SECURITY.md) · [Logging and development](docs/DEVELOPMENT.md) · [Report an issue](https://github.com/yugyq/dsh-composer-quill/issues)
 
 ## Develop
 

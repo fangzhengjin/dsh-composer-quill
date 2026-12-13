@@ -2,9 +2,11 @@
 
 这份表回答一个问题：**谁有权发起一次模型调用**。
 
-`client.js` 里目前有五个地方会调 `request()`，各自的守卫散落在 effect 里，靠注释和实测记忆维持一致。本文件列的是**现状 + 已定的三条决定**，改结构时以它为准，行为改变也要先改它。
+下表列出主要触发路径。排队和实际发送时都检查「仅手动」模式，只有快捷键和主动点击重试可以通过。发送前再次核对会话、编辑器正文、附件和模型设置。切换模型、语言、思考档位或模式会清掉旧建议和排队任务。自动模式下再按当前输入重新判断。已发出的模型调用无法收回。
 
-> 适用版本：0.34.3
+撤销提示到期仅在自动模式下重新计算。一次客户端请求内，宿主仍可能因输出上限、思考参数不兼容或句子兜底而多次调用模型。用量账本按每轮模型调用累计。
+
+> 适用版本：0.34.4
 > 相关常量：`COMPOSE_DEBOUNCE_MS = 120`、`COVERED_DEBOUNCE_MS = 1200`、`RETRIGGER_INTERVAL_MS = 3000`、`CLIENT_TIMEOUT_MS = 20000`、`MIN_DRAFT_CHARS = 1`
 
 宿主提供上传订阅时，输入框持有附件期间监听上传状态。即使文件名和大小不变，从上传中转为失败也会改变附件指纹，按现有下一句或补写规则重新判断是否发起请求。
@@ -15,7 +17,7 @@
 |---|---|---|---|---|---|
 | 1 | **打字防抖** | 草稿变化，或会话切换后草稿为空 | `request('compose', draft, false, covered ? COVERED_DEBOUNCE_MS : adaptive)` / `request('next', '', true)` | `enabled`、`sessionId !== null`、`!running`、`mode !== 'manual'`、`draft.trim().length >= 1`、`dismissedDraft !== draft`；先试 `hydrateStored()`，命中即不发 | `debounceMs`（默认 120），连续逐字输入时可延至 300；1–3 字至少等 450 ms；草稿仍在旧建议里时 1200 |
 | 2 | **安全网** | 每 3000ms 轮询一次 | `request('compose', text)`（`force` 为 false） | 同上之外再加：`!composing`、`switchDraft` 已结算、`text !== lastRequested`、`dismissedDraft !== text`、store 未对本草稿处于非 idle、屏幕上建议不以本草稿为前缀 | 3000ms 轮询 |
-| 3 | **失败重试** | store 进入 `phase==='error' && kind==='compose'` | `request('compose', draft)` | 额外：`state.request.draft === draft`、`retriedFor !== draft`；**每份草稿一次** | 1200ms 后发 |
+| 3 | **失败重试** | store 进入 `phase==='error' && kind==='compose'` | `request('compose', draft)` | 仅自动模式且 `state.request.draft === draft`、`retriedFor !== draft`；**每份草稿一次** | 1200ms 后发 |
 | 4 | **会话切换 / 回合结束** | `running` 由真变假 | `request('next', '', true)` | `enabled`、`draftEmpty`、`mode !== 'manual'`；先 `hydrateStored('next','')` | 立即（`force` 跳过 900ms 去重） |
 | 5 | **手动触发** | 手动快捷键（默认 `Ctrl+Shift+Space`） | 空输入框：`request(ask.mode, ask.draft, true, 0, true)`（`manualAsk()` 决定 mode：空输入框 `next`，有草稿 `compose`） | `enabled`、`sessionId !== null`（**不看 `mode`**）；空/非空由 `manualAsk()` 决定 | 立即；`compose` 先写 `lastRequested` |
 

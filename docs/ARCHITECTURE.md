@@ -1,6 +1,6 @@
 # 架构设计
 
-> 适用版本：0.34.3 ｜ 代码：`index.js`（宿主）、`client.js`（浏览器，由 `client/` 源文件拼接生成）
+> 适用版本：0.34.4 ｜ 代码：`index.js`（宿主）、`client.js`（浏览器，由 `client/` 源文件拼接生成）
 
 ## 1. 定位与边界
 
@@ -101,7 +101,9 @@
 | 从 | 事件 | 到 |
 | --- | --- | --- |
 | 任意 | `streamStart` / `begin` | `loading`（保留旧 items） |
-| `loading` | 首个 `delta`（`streamDelta`） | `ready` |
+| `loading` | 追加的首个 `delta`（`streamDelta`） | `ready` |
+| `loading` | 指定整段改写（`streamModeSet`） | `loading` |
+| `loading` | 改写的 `delta`（`streamDelta`） | `loading` |
 | `loading` | `done` 且 items 非空（`streamFinal` / `streamDone` / `settle`） | `ready` |
 | `loading` | `done` 且 items 为空（`streamDone` / `settle`） | `empty` |
 | `loading` | `done` 且 `reason:'unchanged'`（`streamDone`） | `empty` |

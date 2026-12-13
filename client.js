@@ -29,8 +29,8 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.34.3'
-    const CLIENT_REVISION = 'd18f85f49ce7'
+    const BUILD = '0.34.4'
+    const CLIENT_REVISION = 'fbec44d1797d'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -1457,6 +1457,7 @@ const COVERED_DEBOUNCE_MS = 1200
           if (store.getSnapshot().request !== request) return
           if (typeof id === 'string') streamSuggestionId = id
           streamMode = mode === 'append' ? 'append' : 'full'
+          if (streamMode === 'full') frame(request, { phase: 'loading', items: [], itemsRequest: null })
           // A tail is welcome even while suppressed: release the hold so the deltas
           // that follow paint as usual.
           if (mode === 'append') holding = false
@@ -1479,7 +1480,9 @@ const COVERED_DEBOUNCE_MS = 1200
           }
           acc += text
           // Withheld: keep the scratch text, leave the composer alone.
-          if (holding) return
+          // Full replacements must first pass the host's final validation.
+          // Only an append may be accepted while its stream is incomplete.
+          if (holding || streamMode !== 'append') return
           // The store may still carry the proposal of an older draft (retention):
           // this result belongs to the draft the stream was requested for.
           if (store.getSnapshot().itemsRequest !== request) noteSuggestionId(streamSuggestionId, request.draft, '')
@@ -1876,6 +1879,11 @@ const COVERED_DEBOUNCE_MS = 1200
         }
         const parsed = JSON.parse(raw)
         suggestionMemo = parsed !== null && typeof parsed === 'object' ? parsed : {}
+        // Prune old builds and old full-draft entries on first read, even if
+        // the user never generates another suggestion.
+        if (Object.values(suggestionMemo).some(entry => !currentSuggestion(entry, Date.now()))) {
+          writeSuggestions(suggestionMemo)
+        }
         return suggestionMemo
       } catch {
         suggestionRaw = null
@@ -1885,7 +1893,7 @@ const COVERED_DEBOUNCE_MS = 1200
     }
 
     function currentSuggestion(entry, now) {
-      if (entry?.build !== BUILD_TAG || !Array.isArray(entry.items) || !Number.isFinite(entry.at)) return false
+      if (entry?.format !== 2 || entry.build !== BUILD_TAG || !Array.isArray(entry.items) || !Number.isFinite(entry.at)) return false
       const ttl = entry.items.length === 0 ? NO_SUGGESTION_TTL_MS : SUGGEST_TTL_MS
       return now - entry.at <= ttl
     }
@@ -1934,14 +1942,7 @@ const COVERED_DEBOUNCE_MS = 1200
      * thinking effort; the browser-side store did not, so after switching model a
      * 24-hour-old answer kept being replayed as if the new model had said it.
      */
-    function configScope() {
-      /** @type {Record<string, any>} */
-      let config = DEFAULT_CONFIG
-      try {
-        config = currentConfig()
-      } catch {
-        // Storage unavailable: a stored suggestion is not worth failing a render for.
-      }
+    function configScope(config = currentConfig()) {
       const route = config.modelRoute
       const model = route === null || route === undefined ? 'follow' : `${route.provider}/${route.model}`
       return `${model}|${config.language}|${config.reasoning}`
@@ -1979,9 +1980,20 @@ const COVERED_DEBOUNCE_MS = 1200
     function saveSuggestion(sessionId, kind, draft, items, version = '', mode = '', attachmentKey = '') {
       if (sessionId === null || !Array.isArray(items) || items.length === 0) return
       const map = readSuggestions()
+      const base = draft.trimEnd()
+      const suffix = kind === 'compose' && base !== '' && items.every(item => item.startsWith(base))
+      // A rewrite can contain essentially the entire original draft. Keep it
+      // in the mounted store only. Legacy append callers may pass just a tail.
+      if (kind === 'compose' && (mode === 'full' || (!suffix && mode !== 'append'))) {
+        delete map[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId), attachmentKey)]
+        writeSuggestions(map)
+        return
+      }
       delete map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId), attachmentKey)]
       map[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId), attachmentKey)] = {
-        items,
+        format: 2,
+        suffix,
+        items: suffix ? items.map(item => item.slice(base.length)) : items,
         at: Date.now(),
         version: String(version ?? ''),
         // 'append' for a tail, 'full' for a rewrite or a next message: the display
@@ -2003,6 +2015,7 @@ const COVERED_DEBOUNCE_MS = 1200
       const map = readSuggestions()
       delete map[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId), attachmentKey)]
       map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId), attachmentKey)] = {
+        format: 2,
         items: [],
         at: Date.now(),
         version: '',
@@ -2028,7 +2041,8 @@ const COVERED_DEBOUNCE_MS = 1200
       // count as well refused perfectly good results right after a Session switch
       // (that count is fetched asynchronously and lags), which is what made
       // switching Sessions re-sample everything.
-      return entry.items.filter((item) => typeof item === 'string' && item !== '')
+      const values = entry.items.filter((item) => typeof item === 'string' && item !== '')
+      return entry.suffix === true ? values.map(item => draft.trimEnd() + item) : values
     }
 
     /** A finished turn makes every stored suggestion for that Session stale. */
@@ -2046,6 +2060,7 @@ const COVERED_DEBOUNCE_MS = 1200
     }
 
     function createConfigStore() {
+      readSuggestions()
       const store = createSnapshotStore(readConfig())
       return {
         getSnapshot: store.getSnapshot,
@@ -3847,7 +3862,7 @@ const COVERED_DEBOUNCE_MS = 1200
      */
     function useGhostRequests(input) {
       const {
-        ghost, ghostLayer, latest, state, draft, enabled, composeEnabled, running, sessionId,
+        ghost, ghostLayer, latest, state, draft, enabled, composeEnabled, running, sessionId, settings, scope,
         dockBooking, sendDock, report, stopTimer, domDraft, refs,
       } = input
       // The caller owns every one of these: the Session effect, the typing effect and
@@ -3888,11 +3903,19 @@ const COVERED_DEBOUNCE_MS = 1200
         // Set when the store answered: nothing may be re-sampled for that key.
       // Compose streams: deltas land as they arrive and are repainted once per frame,
       // so the ghost starts growing immediately. Split out of request().
+      const stillCurrent = (live, epoch) => {
+        const now = latest.current
+        return now.sessionId === live.sessionId && now.attachmentKey === live.attachmentKey &&
+          now.scope === live.scope && configScope() === live.scope && syncEpoch(live.sessionId) === epoch
+      }
       const composeStream = React.useCallback((live, draftNow) => {
           lastRequested.current = requestSignature(draftNow, live.attachmentKey)
+          const epoch = syncEpoch(live.sessionId)
           const request = ghost.newRequest(live.sessionId, draftNow, live.attachmentKey)
           const active = ghost.streamStart(request, 'compose')
+          const current = () => !active.signal.aborted && stillCurrent(live, epoch)
           let idle = null
+          let finalMode = ''
           let buffer = ''
           let frame = null
           const flush = () => {
@@ -3904,7 +3927,7 @@ const COVERED_DEBOUNCE_MS = 1200
             if (buffer !== '') {
               const text = buffer
               buffer = ''
-              ghost.streamDelta(text, request)
+              if (current()) ghost.streamDelta(text, request)
             }
           }
           const queue = (text) => {
@@ -3926,7 +3949,7 @@ const COVERED_DEBOUNCE_MS = 1200
             start: (data) => {
               bump()
               // Keep whatever is on screen: the first delta replaces it.
-              ghost.streamModeSet?.(data?.mode, data?.id, request)
+              if (current()) ghost.streamModeSet?.(data?.mode, data?.id, request)
             },
             retract: (data) => {
               bump()
@@ -3935,16 +3958,18 @@ const COVERED_DEBOUNCE_MS = 1200
             },
             delta: (data) => {
               bump()
-              if (typeof data?.text === 'string') queue(data.text)
+              if (!active.signal.aborted && typeof data?.text === 'string') queue(data.text)
             },
             final: (data) => {
               bump()
               flush()
-              if (ghost.getSnapshot().request !== request) return
+              if (!current() || ghost.getSnapshot().request !== request) return
+              finalMode = data?.mode ?? ''
               if (typeof data?.text === 'string') ghost.streamFinal(data.text, data?.mode, request, data?.id)
               if (ghost.takeSuppressed?.() === true) report('suppressed', { sessionId: live.sessionId, detail: 'rewrite' })
             },
             done: (data) => {
+              if (!current()) return
               flush()
               markLive()
               ghost.streamDone(data ?? {}, request)
@@ -3953,7 +3978,7 @@ const COVERED_DEBOUNCE_MS = 1200
               const settled = ghost.getSnapshot()
               if (settled.request === request && settled.kind === 'compose' && settled.items.length > 0) {
                 const settledDraft = settled.request !== null && settled.request !== undefined ? settled.request.draft : ''
-                saveSuggestion(settled.sessionId, 'compose', settledDraft, settled.items, `${historyRef.current.items.length}`, settled.mode, live.attachmentKey)
+                saveSuggestion(settled.sessionId, 'compose', settledDraft, settled.items, `${historyRef.current.items.length}`, finalMode, live.attachmentKey)
               }
             },
             error: (data) => {
@@ -3963,7 +3988,7 @@ const COVERED_DEBOUNCE_MS = 1200
             },
             json: (body) => {
               const items = rebaseItems(typeof body?.text === 'string' && body.text !== '' ? [body.text] : [], draftNow)
-              if (active.signal.aborted || ghost.getSnapshot().request !== request) return
+              if (!current() || ghost.getSnapshot().request !== request) return
               ghost.noteSuggestionId(body?.id, draftNow, body?.text)
               ghost.settle(request, active, 'compose', items)
               saveSuggestion(live.sessionId, 'compose', draftNow, items, `${historyRef.current.items.length}`, typeof body?.mode === 'string' ? body.mode : '', live.attachmentKey)
@@ -3994,6 +4019,7 @@ const COVERED_DEBOUNCE_MS = 1200
       // The JSON path: one call, one settled answer. Split out of request().
       const nextJson = React.useCallback((live, draftNow, mode, kind) => {
         const request = ghost.newRequest(live.sessionId, draftNow, live.attachmentKey)
+        const epoch = syncEpoch(live.sessionId)
         const active = ghost.begin(request, kind)
         const deadline = setTimeout(() => {
           active.abort()
@@ -4001,9 +4027,9 @@ const COVERED_DEBOUNCE_MS = 1200
         }, live.timeoutMs || CLIENT_TIMEOUT_MS)
         active.signal.addEventListener('abort', () => clearTimeout(deadline), { once: true })
         Promise.resolve()
-          .then(() => callRoute(ROUTE, { sessionId: live.sessionId, draft: draftNow, mode, epoch: syncEpoch(live.sessionId), attachments: live.attachments ?? [], attachmentTotal: live.attachmentTotal ?? 0, capture: live.capture === true, beacons: beaconTally() }, active.signal))
+          .then(() => callRoute(ROUTE, { sessionId: live.sessionId, draft: draftNow, mode, epoch, attachments: live.attachments ?? [], attachmentTotal: live.attachmentTotal ?? 0, capture: live.capture === true, beacons: beaconTally() }, active.signal))
           .then((body) => {
-            if (active.signal.aborted) return
+            if (active.signal.aborted || !stillCurrent(live, epoch)) return
             markLive()
             const items = mode === 'next'
               ? (Array.isArray(body?.candidates) ? body.candidates : [])
@@ -4038,6 +4064,8 @@ const COVERED_DEBOUNCE_MS = 1200
       const claim = React.useRef({ key: '', until: 0 })
 
       const request = React.useCallback((mode, forDraft, force = false, delayOverride = null, explicit = false) => {
+        if (latest.current.manual && !explicit) return
+        const scheduled = latest.current
         stopTimer()
         // Claim the draft now, not when the call actually starts: the safety net polls
         // on its own clock and must see the pending request even before it fires.
@@ -4048,6 +4076,15 @@ const COVERED_DEBOUNCE_MS = 1200
           timer.current = null
           claim.current = { key: '', until: 0 }
           const live = latest.current
+          if (live.sessionId !== scheduled.sessionId || live.scope !== scheduled.scope ||
+              live.attachmentKey !== scheduled.attachmentKey || (!explicit && live.manual)) return
+          // The host can report a new draft one render behind its editor.
+          // Recheck at dispatch, including retries and the undo timer.
+          const config = currentConfig()
+          if (configScope(config) !== live.scope || (!explicit && config.mode === 'manual')) return
+          const editor = composerForDock(live.sessionId)
+          const actual = editor ? domDraft(editor) : live.draft
+          if (mode === 'compose' ? actual !== claimDraft : actual.trim() !== '') return
           // One snapshot, read once: the gates below share it, exactly as the
           // hand-written chain did (two reads could disagree mid-flight).
           const stored = ghost.getSnapshot()
@@ -4113,7 +4150,7 @@ const COVERED_DEBOUNCE_MS = 1200
   
       const retryTimer = React.useRef(null)
       React.useEffect(() => {
-        if (!composeEnabled || running || sessionId === null) return undefined
+        if (!composeEnabled || running || sessionId === null || settings.mode === 'manual') return undefined
         if (state.phase !== 'error' || state.kind !== 'compose') return undefined
         const failedFor = state.request !== null && state.request !== undefined ? state.request.draft : ''
         if (failedFor !== draft || retriedFor.current === draft) return undefined
@@ -4131,7 +4168,7 @@ const COVERED_DEBOUNCE_MS = 1200
             retryTimer.current = null
           }
         }
-      }, [state.phase, state.kind, state.request, draft, enabled, running, sessionId, request])
+      }, [state.phase, state.kind, state.request, draft, enabled, composeEnabled, running, sessionId, request, settings.mode, scope])
       React.useEffect(() => () => {
         stopTimer()
         if (retryTimer.current !== null) clearTimeout(retryTimer.current)
@@ -4250,7 +4287,7 @@ const COVERED_DEBOUNCE_MS = 1200
     function useTypingRequest(passed) {
       const {
         draft, composeEnabled, sessionId, running, settings, state, dockBooking, sendDock, attachmentKey, latest,
-        ghost, hydrateStored, report, request, composing, refs,
+        ghost, hydrateStored, report, request, composing, scope, stopTimer, refs,
       } = passed
       const { lastRequested } = refs
       // The draft alone is not the question: the same sentence with a picture
@@ -4289,6 +4326,7 @@ const COVERED_DEBOUNCE_MS = 1200
           }
           if (!composeEnabled || sessionId === null || running || settings.mode === 'manual') return
           if (draft.trim().length < MIN_DRAFT_CHARS) {
+            if (dockBooking.current.hadDraft) stopTimer()
             // Only this Session's compose answer may be dropped here: right after a switch
             // the store still describes the Session we left, and clearing on that view
             // wiped the suggestion that had just been hydrated for this one.
@@ -4366,7 +4404,7 @@ const COVERED_DEBOUNCE_MS = 1200
           const adaptive = pause != null && requestDelay('compose', draft, settings.debounceMs) < pause ? pause : null
           request('compose', draft, false, covered ? COVERED_DEBOUNCE_MS : adaptive)
           // eslint-disable-next-line react-hooks/exhaustive-deps
-        }, [draft, attachmentKey, composeEnabled, sessionId, running])
+        }, [draft, attachmentKey, composeEnabled, sessionId, running, settings.mode, scope])
     }
 
     /** One diagnostic line at mount: which props arrived, and whether the Session exists. */
@@ -4484,7 +4522,8 @@ const COVERED_DEBOUNCE_MS = 1200
         if (attachments.key(attachments.describe(input), attachmentTotal) !== attachmentKey) refreshUploads()
         return stop
       }, [attachments, hasAttachments, attachmentKey])
-      latest.current = { sessionId, running, enabled, nextEnabled, composeEnabled, draft, draftEmpty, attachments: attached, attachmentTotal, attachmentKey, capture: settings.capture === true, debounceMs: settings.debounceMs, timeoutMs: settings.timeoutMs, manual: settings.mode === 'manual' }
+      const scope = configScope(settings)
+      latest.current = { scope, sessionId, running, enabled, nextEnabled, composeEnabled, draft, draftEmpty, attachments: attached, attachmentTotal, attachmentKey, capture: settings.capture === true, debounceMs: settings.debounceMs, timeoutMs: settings.timeoutMs, manual: settings.mode === 'manual' }
       const layer = React.useRef(null)
       if (layer.current === null) layer.current = createGhostLayer(sessionId ?? '')
       const ghostLayer = layer.current
@@ -4612,9 +4651,31 @@ const COVERED_DEBOUNCE_MS = 1200
       const learnedShown = React.useRef(null)
       const dockRefs = { timer, lastRequested, retriedFor, composing, notLive, servedFromStore, lastCall, historyRef }
       const { request } = useGhostRequests({
-        ghost, ghostLayer, latest, state, draft, enabled, composeEnabled, running, sessionId,
+        ghost, ghostLayer, latest, state, draft, enabled, composeEnabled, running, sessionId, settings, scope,
         dockBooking, sendDock, report, stopTimer, domDraft, refs: dockRefs,
       })
+
+      // Settings changes invalidate both live results and pending work. Clear
+      // before the typing effect can hydrate or send for the new model.
+      const previousPolicy = React.useRef({ scope, mode: settings.mode, composeEnabled, nextEnabled })
+      React.useLayoutEffect(() => {
+        const prior = previousPolicy.current
+        previousPolicy.current = { scope, mode: settings.mode, composeEnabled, nextEnabled }
+        const policyChanged = prior.scope !== scope || prior.mode !== settings.mode
+        const disabled = draftEmpty ? !nextEnabled && prior.nextEnabled : !composeEnabled && prior.composeEnabled
+        if (!policyChanged && !disabled) return
+        stopTimer()
+        ghost.clear()
+        ghostLayer.clear()
+        lastRequested.current = null
+        retriedFor.current = null
+        lastCall.current = { key: '', at: 0 }
+        servedFromStore.current = { key: '', at: 0 }
+        hydratedFor.current = ''
+        if (policyChanged && !running && draftEmpty && nextEnabled && settings.mode !== 'manual') {
+          request('next', '', true)
+        }
+      }, [scope, settings.mode, composeEnabled, nextEnabled, draftEmpty, running, ghost, ghostLayer, request, stopTimer])
 
       // Turn boundary and Session switch drive the next-message prediction.
       useSessionBoundary({
@@ -4626,7 +4687,7 @@ const COVERED_DEBOUNCE_MS = 1200
       // Typing drives the compose request (debounced on the settled draft).
       useTypingRequest({
         draft, enabled, sessionId, running, settings, state, dockBooking, sendDock, attachmentKey, latest,
-        ghost, hydrateStored, report, request, composing, composeEnabled, refs: { lastRequested },
+        ghost, hydrateStored, report, request, composing, composeEnabled, scope, stopTimer, refs: { lastRequested },
       })
 
       /**
@@ -4844,7 +4905,7 @@ const COVERED_DEBOUNCE_MS = 1200
             // instead of staying empty until the next keystroke (issue #12).
             const waiting = pendingRecompute.current
             pendingRecompute.current = null
-            if (waiting !== null && waiting === latest.current.draft && latest.current.composeEnabled !== false) {
+            if (waiting !== null && waiting === latest.current.draft && !latest.current.manual && latest.current.composeEnabled !== false) {
               lastRequested.current = null
               request('compose', waiting, false, 0)
             }
@@ -4885,7 +4946,7 @@ const COVERED_DEBOUNCE_MS = 1200
           const live = latest.current
           if (!live.enabled || live.sessionId === null || live.running === true) return false
           retriedFor.current = null
-          request('compose', live.draft, true)
+          request('compose', live.draft, true, 0, true)
           return true
         }, [request])
 

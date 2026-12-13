@@ -7,6 +7,7 @@
  * stream framing. This entry wires them to DSH services and the usage ledger.
  */
 
+import { maskSecrets, SECRET_PATTERNS } from './host/redact.js'
 import {
   normalizeAttachments, normalizeAttachmentTotal, attachmentStamp, attachmentContent,
   formatBytes, safeName, fenceFor, readFileInsight,
@@ -521,13 +522,15 @@ function captureSuggestion(enabled, { path, mode, draft, text, sessionId, verbs 
     draftChars: Array.from(draftText).length,
     draftHash: draftFingerprint(draftText),
     tailChars: Array.from(clean).length,
-    tail: Array.from(clean).slice(0, CAPTURE_TAIL_CHARS).join(''),
+    tail: Array.from(maskSecrets(clean)).slice(0, CAPTURE_TAIL_CHARS).join(''),
   })
 }
 
 function trace(event, data) {
   try {
-    const line = `${JSON.stringify({ at: new Date().toISOString(), event, ...data })}\n`
+    // Provider errors can echo the prompt verbatim. Keep the event and status only.
+    const { message: _message, ...fields } = data ?? {}
+    const line = `${JSON.stringify({ at: new Date().toISOString(), event, ...fields })}\n`
     // A probe's lines go to their own file. Mixed into the user's log they made every
     // real distribution unusable: one afternoon of load testing outweighed a day of
     // actual typing, and there was no way to tell the two apart afterwards.
@@ -564,39 +567,6 @@ function shorten(text, limit) {
 }
 
 /**
- * Credential shapes that must never leave the machine as model context. Both the
- * transcript and the draft are masked on the way out; the user's own text is
- * never rewritten locally, because the accepted proposal is built from it.
- */
-const SECRET_PATTERNS = [
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[redacted private key]'],
-  [/\bAKIA[0-9A-Z]{16}\b/g, '[redacted aws key]'],
-  [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[redacted github token]'],
-  [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, '[redacted github token]'],
-  [/\bsk-(?:proj-|live-)?[A-Za-z0-9_-]{16,}\b/g, '[redacted api key]'],
-  [/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}\b/g, '[redacted stripe key]'],
-  [/\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g, '[redacted slack token]'],
-  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[redacted jwt]'],
-  [/\bBearer\s+[A-Za-z0-9._-]{16,}\b/gi, 'Bearer [redacted]'],
-  // Connection strings carry a password in the userinfo part; the whole DSN goes.
-  [/\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]+@[^\s]+/gi, '[redacted dsn]'],
-  // `password: hunter2`, `DB_SECRET=hunter2`, `api_key = abc…`: the value, not the name.
-  [
-    /\b[A-Za-z0-9_]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key)\b\s*[:=]\s*["']?[^\s"',;]{6,}/gi,
-    '[redacted secret]',
-  ],
-  // Header lines copied out of a proxy log or a request dump.
-  [/\b(?:authorization|cookie|set-cookie|x-api-key)\s*:\s*[^\n]{6,}/gi, '[redacted header]'],
-  // Long base64 blobs (a pasted key, a blob body). A run only counts when it looks
-  // like encoded bytes — mixed case *and* a digit — so a long Chinese sentence, a
-  // repeated filler character or a lowercase word is left alone.
-  [
-    /[A-Za-z0-9+/]{40,}={0,2}/g,
-    (match) => (/[a-z]/.test(match) && /[A-Z]/.test(match) && /[0-9]/.test(match) ? '[redacted blob]' : match),
-  ],
-]
-
-/**
  * Sentences a model writes *about* the task instead of doing it. They leaked into
  * the composer during testing ("The draft is already complete…"), which reads as
  * a suggestion the user could Tab into their message.
@@ -627,14 +597,6 @@ function looksLikeMeta(text) {
 /** The model saying "nothing to add". Never a suggestion, never a tail. */
 function isSentinel(text) {
   return /^(skip|noop|none|unchanged|不需要|无需修改)\.?$/i.test(String(text ?? '').trim())
-}
-
-/** Replace credential shapes with a marker so they never reach the model. */
-function maskSecrets(text) {
-  if (typeof text !== 'string' || text === '') return ''
-  let out = text
-  for (const [pattern, replacement] of SECRET_PATTERNS) out = out.replace(pattern, replacement)
-  return out
 }
 
 function row(role, text) {
@@ -2201,7 +2163,7 @@ function resetEffortRefusals() {
   effortRefusals.clear()
 }
 
-async function ask(ctx, session, events, system, prompt, signal, onDelta, mode = 'compose', override = null, lead = []) {
+async function ask(ctx, session, events, system, prompt, signal, onDelta, mode = 'compose', override = null, lead = [], resetPreview) {
   // Settings → 续笔 → 模型 can name its own route. It wins over the Session's, which
   // is the point: a cheap model for cheap suggestions.
   // The session this call belongs to, for the per-session rows in the ledger.
@@ -2226,12 +2188,7 @@ async function ask(ctx, session, events, system, prompt, signal, onDelta, mode =
     model: route.model,
     effort,
   })
-  let text = ''
-  let finish
-  let usage = null
-  // Billing depends on when the call happened (peak/off-peak), so take the stamp
-  // before the stream is created, not when the last chunk arrives.
-  const startedAt = Date.now()
+  let attempts = 0
   /**
    * One stream, collected. Thinking models can spend the whole budget before saying
    * anything (deepseek-v4-pro did: output=384, finish=max-tokens, no text), so the
@@ -2243,6 +2200,8 @@ async function ask(ctx, session, events, system, prompt, signal, onDelta, mode =
     // them so "silent" can be told apart from "the model said nothing useful".
     const out = { text: '', finish: undefined, usage: null, reasoning: 0 }
     signal.throwIfAborted()
+    if (attempts++ > 0) resetPreview?.()
+    const startedAt = Date.now()
     const stream = ctx.llm.stream({
       provider: route.provider,
       model: route.model,
@@ -2294,6 +2253,20 @@ async function ask(ctx, session, events, system, prompt, signal, onDelta, mode =
     } finally {
       signal.removeEventListener('abort', onAbort)
       try { await iterator.return?.() } catch { /* already closed */ }
+      // Each retry is a separate provider call, including a discarded partial reply.
+      const { usage } = out
+      noteUsage({ mode, model: route?.model, usage, sessionId: callSessionId, at: startedAt })
+      // One line per call: the ledger sums, this says whether the model spent anything
+      // on reasoning. Reasoning tokens are billed as output, which is the expensive side.
+      trace('usage-call', {
+        mode,
+        model: route?.model ?? null,
+        input: Number(usage?.inputTokens) || 0,
+        output: Number(usage?.outputTokens) || 0,
+        cacheRead: Number(usage?.cacheReadTokens) || 0,
+        reasoning: Number(usage?.reasoningTokens) || 0,
+        peak: isPeak(startedAt),
+      })
     }
     signal.throwIfAborted()
     return out
@@ -2302,12 +2275,13 @@ async function ask(ctx, session, events, system, prompt, signal, onDelta, mode =
   let cap = capFor(mode, effort)
   let attempt
   const effortToSend = effort === REASONING_EFFORT_OFF || effort === undefined ? REASONING_EFFORT_OFF : effort
-  const looksLikeEffortRefusal = (message) => /reasoning|effort|unsupported|invalid/i.test(message)
+  const looksLikeEffortRefusal = (message) =>
+    /reasoning|effort/i.test(message) && /unsupported|not support|invalid|unknown|unrecognized|not allowed/i.test(message)
   const modelId = `${route.provider}/${route.model}`
   const refuseEffort = effortRefusals.has(modelId)
-  const learnRefusal = (message, via) => {
+  const learnRefusal = (via) => {
     effortRefusals.add(modelId)
-    trace('reasoning-off-rejected', { model: route.model, message: message.slice(0, 120), ...(via === undefined ? {} : { via }) })
+    trace('reasoning-off-rejected', { model: route.model, via })
   }
   if (refuseEffort) {
     // Learned last time: do not spend a failed round-trip re-proving it.
@@ -2317,8 +2291,8 @@ async function ask(ctx, session, events, system, prompt, signal, onDelta, mode =
       attempt = await runStream({ reasoningEffort: effortToSend, maxTokens: cap })
     } catch (error) {
       const message = String(error?.message ?? error)
-      if (!looksLikeEffortRefusal(message) || signal.aborted) throw error
-      learnRefusal(message)
+      if (signal.aborted || (error?.code !== 'UNSUPPORTED_REASONING_EFFORT' && !looksLikeEffortRefusal(message))) throw error
+      learnRefusal('throw')
       attempt = await runStream({ maxTokens: cap })
     }
   }
@@ -2328,8 +2302,8 @@ async function ask(ctx, session, events, system, prompt, signal, onDelta, mode =
   if (attempt.finish?.kind === 'error') {
     const message = String(attempt.finish.failure?.message ?? 'model call failed')
     const code = attempt.finish.failure?.code
-    if (code === 'UNSUPPORTED_REASONING_EFFORT' || looksLikeEffortRefusal(message)) {
-      learnRefusal(message, 'finish')
+    if (!effortRefusals.has(modelId) && (code === 'UNSUPPORTED_REASONING_EFFORT' || looksLikeEffortRefusal(message))) {
+      learnRefusal('finish')
       attempt = await runStream({ maxTokens: cap })
     }
   }
@@ -2344,22 +2318,15 @@ async function ask(ctx, session, events, system, prompt, signal, onDelta, mode =
       : await runStream({ reasoningEffort: effort, maxTokens: bigger })
   }
   if (attempt.finish?.kind === 'max-tokens' && attempt.text.trim() !== '') {
-    // A half sentence used to be delivered as if it were finished: the composer would
-    // offer to paste a suggestion that stops mid-word. Ask once more with room and keep
-    // the longer answer; the trace records the case either way.
+    // A partial answer cannot serve as a fallback if the second attempt fails.
     trace('answer-cut-by-budget', { model: route.model, maxTokens: cap, chars: attempt.text.length })
     const bigger = Math.min(cap * 2, MAX_BUDGET_TOKENS)
-    const retry = effortRefusals.has(modelId)
+    attempt = effortRefusals.has(modelId)
       ? await runStream({ maxTokens: bigger })
       : await runStream({ reasoningEffort: effort, maxTokens: bigger })
-    if (retry.text.trim() !== '' && retry.finish?.kind !== 'error') {
-      attempt = retry
-      cap = bigger
-    }
+    cap = bigger
   }
-  text = attempt.text
-  finish = attempt.finish
-  usage = attempt.usage
+  const { text, finish, usage } = attempt
   const reasoning = attempt.reasoning ?? 0
   // An empty reply used to look like "the model had nothing to say". Usually it means
   // the budget ran out before the first token, so record the cap alongside it.
@@ -2368,25 +2335,11 @@ async function ask(ctx, session, events, system, prompt, signal, onDelta, mode =
     trace('empty-reply', { mode, maxTokens: cap, finish: finish?.kind ?? null })
   }
   if (finish?.kind === 'error') {
-    noteUsage({ mode, model: route?.model, usage: null, sessionId: callSessionId, at: startedAt })
     throw new Error(finish.failure?.message ?? 'model call failed')
   }
   if (finish?.kind === 'aborted') {
-    noteUsage({ mode, model: route?.model, usage: null, sessionId: callSessionId, at: startedAt })
     throw cancelled()
   }
-  noteUsage({ mode, model: route?.model, usage, sessionId: callSessionId, at: startedAt })
-  // One line per call: the ledger sums, this says whether the model spent anything
-  // on reasoning. Reasoning tokens are billed as output, which is the expensive side.
-  trace('usage-call', {
-    mode,
-    model: route?.model ?? null,
-    input: Number(usage?.inputTokens) || 0,
-    output: Number(usage?.outputTokens) || 0,
-    cacheRead: Number(usage?.cacheReadTokens) || 0,
-    reasoning: Number(usage?.reasoningTokens) || 0,
-    peak: isPeak(startedAt),
-  })
   return { text, route, usage, reasoning, finish }
 }
 
@@ -2606,8 +2559,11 @@ async function computeCompose(ctx, options, lead, stream, plan) {
     : composePrompt({ ...shared, settingLanguage: language })
   const override = plan.short ? { ...route, reasoningEffort: REASONING_EFFORT_OFF } : route
   const first = await ask(ctx, session, events, plan.short ? SHORT_RULES : COMPOSE_RULES,
-    prompt, signal, stream?.start(path), plan.mode, override, lead)
+    prompt, signal, stream?.start(path), plan.mode, override, lead, stream?.retry)
   stream?.finishFirst(first)
+  if (first.finish?.kind === 'max-tokens') {
+    return { kind: 'compose', text: null, reason: 'unchanged', model: first.route }
+  }
   const note = {}
   const parsed = parseComposeReply(first.text, draft, { language, allowTail: plan.allowTail, minTail: plan.minTail, note })
   const kind = 'compose'
@@ -2629,8 +2585,8 @@ async function computeCompose(ctx, options, lead, stream, plan) {
 
   // A rejected rewrite can still have a useful next sentence.
   const second = await ask(ctx, session, events, SENTENCE_RULES, sentencePrompt(shared),
-    signal, stream?.fallback(), 'compose', route)
-  const sentence = parseSentence(second.text)
+    signal, stream?.fallback(), 'compose', route, [], stream?.fallback)
+  const sentence = second.finish?.kind === 'max-tokens' ? null : parseSentence(second.text)
   const empty = reason => ({ kind, text: null, reason, model: second.route })
   if (sentence === null) return empty('unchanged')
   if (repeatsConversation(sentence, events)) return { kind, text: null, reason: 'echo' }
@@ -3279,7 +3235,8 @@ async function handleBeacon(token, req, res) {
       draftChars: typeof body?.draftLength === 'number' ? body.draftLength : null,
       keys: typeof body?.keys === 'string' ? body.keys.slice(0, 200) : null,
       hasToken: body?.hasToken === true,
-      detail: typeof body?.detail === 'string' ? body.detail.slice(0, 400) : null,
+      detail: typeof body?.detail === 'string' && !['compose-failed', 'render-error'].includes(body.event)
+        ? maskSecrets(body.detail).slice(0, 400) : null,
       // The other half of the capture join: `stage: 'accepted'` + this hash is the
       // only way to know which offered suggestion was taken.
       draftHash: typeof body?.draftHash === 'string' ? body.draftHash.slice(0, 40) : null,

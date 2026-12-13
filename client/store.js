@@ -621,6 +621,7 @@
           if (store.getSnapshot().request !== request) return
           if (typeof id === 'string') streamSuggestionId = id
           streamMode = mode === 'append' ? 'append' : 'full'
+          if (streamMode === 'full') frame(request, { phase: 'loading', items: [], itemsRequest: null })
           // A tail is welcome even while suppressed: release the hold so the deltas
           // that follow paint as usual.
           if (mode === 'append') holding = false
@@ -643,7 +644,9 @@
           }
           acc += text
           // Withheld: keep the scratch text, leave the composer alone.
-          if (holding) return
+          // Full replacements must first pass the host's final validation.
+          // Only an append may be accepted while its stream is incomplete.
+          if (holding || streamMode !== 'append') return
           // The store may still carry the proposal of an older draft (retention):
           // this result belongs to the draft the stream was requested for.
           if (store.getSnapshot().itemsRequest !== request) noteSuggestionId(streamSuggestionId, request.draft, '')

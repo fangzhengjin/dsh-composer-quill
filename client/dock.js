@@ -89,7 +89,8 @@
         if (attachments.key(attachments.describe(input), attachmentTotal) !== attachmentKey) refreshUploads()
         return stop
       }, [attachments, hasAttachments, attachmentKey])
-      latest.current = { sessionId, running, enabled, nextEnabled, composeEnabled, draft, draftEmpty, attachments: attached, attachmentTotal, attachmentKey, capture: settings.capture === true, debounceMs: settings.debounceMs, timeoutMs: settings.timeoutMs, manual: settings.mode === 'manual' }
+      const scope = configScope(settings)
+      latest.current = { scope, sessionId, running, enabled, nextEnabled, composeEnabled, draft, draftEmpty, attachments: attached, attachmentTotal, attachmentKey, capture: settings.capture === true, debounceMs: settings.debounceMs, timeoutMs: settings.timeoutMs, manual: settings.mode === 'manual' }
       const layer = React.useRef(null)
       if (layer.current === null) layer.current = createGhostLayer(sessionId ?? '')
       const ghostLayer = layer.current
@@ -217,9 +218,31 @@
       const learnedShown = React.useRef(null)
       const dockRefs = { timer, lastRequested, retriedFor, composing, notLive, servedFromStore, lastCall, historyRef }
       const { request } = useGhostRequests({
-        ghost, ghostLayer, latest, state, draft, enabled, composeEnabled, running, sessionId,
+        ghost, ghostLayer, latest, state, draft, enabled, composeEnabled, running, sessionId, settings, scope,
         dockBooking, sendDock, report, stopTimer, domDraft, refs: dockRefs,
       })
+
+      // Settings changes invalidate both live results and pending work. Clear
+      // before the typing effect can hydrate or send for the new model.
+      const previousPolicy = React.useRef({ scope, mode: settings.mode, composeEnabled, nextEnabled })
+      React.useLayoutEffect(() => {
+        const prior = previousPolicy.current
+        previousPolicy.current = { scope, mode: settings.mode, composeEnabled, nextEnabled }
+        const policyChanged = prior.scope !== scope || prior.mode !== settings.mode
+        const disabled = draftEmpty ? !nextEnabled && prior.nextEnabled : !composeEnabled && prior.composeEnabled
+        if (!policyChanged && !disabled) return
+        stopTimer()
+        ghost.clear()
+        ghostLayer.clear()
+        lastRequested.current = null
+        retriedFor.current = null
+        lastCall.current = { key: '', at: 0 }
+        servedFromStore.current = { key: '', at: 0 }
+        hydratedFor.current = ''
+        if (policyChanged && !running && draftEmpty && nextEnabled && settings.mode !== 'manual') {
+          request('next', '', true)
+        }
+      }, [scope, settings.mode, composeEnabled, nextEnabled, draftEmpty, running, ghost, ghostLayer, request, stopTimer])
 
       // Turn boundary and Session switch drive the next-message prediction.
       useSessionBoundary({
@@ -231,7 +254,7 @@
       // Typing drives the compose request (debounced on the settled draft).
       useTypingRequest({
         draft, enabled, sessionId, running, settings, state, dockBooking, sendDock, attachmentKey, latest,
-        ghost, hydrateStored, report, request, composing, composeEnabled, refs: { lastRequested },
+        ghost, hydrateStored, report, request, composing, composeEnabled, scope, stopTimer, refs: { lastRequested },
       })
 
       /**
@@ -449,7 +472,7 @@
             // instead of staying empty until the next keystroke (issue #12).
             const waiting = pendingRecompute.current
             pendingRecompute.current = null
-            if (waiting !== null && waiting === latest.current.draft && latest.current.composeEnabled !== false) {
+            if (waiting !== null && waiting === latest.current.draft && !latest.current.manual && latest.current.composeEnabled !== false) {
               lastRequested.current = null
               request('compose', waiting, false, 0)
             }
@@ -490,7 +513,7 @@
           const live = latest.current
           if (!live.enabled || live.sessionId === null || live.running === true) return false
           retriedFor.current = null
-          request('compose', live.draft, true)
+          request('compose', live.draft, true, 0, true)
           return true
         }, [request])
 

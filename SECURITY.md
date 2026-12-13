@@ -15,7 +15,7 @@ Only the prompt sent to your model provider, and only what that prompt contains:
 
 Before the prompt is sent, thirteen shapes are replaced with `[redacted …]`: PEM private keys, AWS `AKIA…`, GitHub `ghp_` / `github_pat_`, OpenAI `sk-…`, Stripe `sk_live_`, Slack `xox…`, JWTs, `Bearer …` tokens, connection strings with a password (`postgres://user:pass@host/db`), `password=` / `secret=` / `token=` style assignments (including prefixed names such as `DB_PASSWORD`), `Authorization:` / `Cookie:` / `X-Api-Key:` header lines, and long base64 blobs (mixed case plus a digit, so prose and identifiers stay readable).
 
-Your draft is redacted on the same rules. A rewrite that comes back carrying a `[redacted]` marker is discarded rather than offered, so a draft holding a secret produces no suggestion instead of leaking one.
+The same rules apply to drafts, filenames in the prompt, text files and previews. Masking runs before the text is clipped for display in the prompt. Pattern matching may miss sensitive data, especially incomplete or unfamiliar formats. Image contents are not scanned. Disable suggestions before attaching confidential material.
 
 There is no telemetry, no analytics endpoint, no update check, and no third-party server. The only network calls are the ones made by DSH itself to your model provider.
 
@@ -30,7 +30,9 @@ All three live in one state directory: `$DSH_PROFILE_DIR` when a profile is set,
 | `<state>/composer-quill-usage.json` | Call counts, token counts, and a cost figure in micro-USD. Numbers only. |
 | `<state>/composer-quill-cache.json` | The suggestions themselves, in plain text, so a restart does not re-pay for a suggestion you already saw. Cleared on request. |
 
-Browser settings live in `localStorage` under `dsh.composer-quill.*`.
+Browser settings and suggestion data live in `localStorage` under `dsh.composer-quill.*`. The browser stores appended text and next-message candidates in plain text. It reconstructs append suggestions from the current draft and skips full rewrites. When the store opens, it drops entries from older formats and builds. Expired entries are pruned on reads from storage and writes, without a scheduled deletion guarantee.
+
+The host omits raw provider exceptions and client failure details from new diagnostic entries. Optional capture still records suggestion text after pattern masking. Updating the plugin leaves existing host logs and cache files in place.
 
 ## HTTP routes
 
@@ -46,6 +48,6 @@ Five routes are registered on the DSH web server. All of them require either thi
 
 ## Reporting
 
-Open a [private security advisory](https://github.com/yugyq/dsh-composer-quill/security/advisories/new) rather than a public issue. Include the version (`dsh-composer-quill` version and DSH version), what you expected, and what happened. If the report involves a log line, paste that line; logs contain no prompts or credentials.
+Open a [private security advisory](https://github.com/yugyq/dsh-composer-quill/security/advisories/new) rather than a public issue. Include the version (`dsh-composer-quill` version and DSH version), what you expected, and what happened. Review and redact any log excerpts before sharing them.
 
 Expect an acknowledgement within a few days. This is a single-maintainer project, so please allow time for a fix; there is no bug bounty.

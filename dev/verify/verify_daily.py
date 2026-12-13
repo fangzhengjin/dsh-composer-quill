@@ -9,7 +9,6 @@ Each scenario prints PASS/FAIL with the evidence used.
 
 import json
 import os
-import json
 import sys
 from pathlib import Path
 import time
@@ -113,6 +112,86 @@ def verify_editor_snapshots(browser, errors):
             other = page.locator("#second-composer").text_content()
             record("S104 采纳只操作所属面板", completed and other == "另一个面板", repr((after, other)))
         page.close()
+
+
+def verify_stability(browser):
+    def fresh(**settings):
+        page = browser.new_page()
+        page.set_default_timeout(6000)
+        config = json.dumps(json.dumps(settings))
+        page.add_init_script(f"localStorage.setItem('dsh.composer-quill.config', {config})")
+        page.goto(URL)
+        page.wait_for_function("window.__harnessReady === true")
+        page.evaluate("__harness.showSettings()")
+        page.locator('[data-composer-quill="settings-mode"]').wait_for()
+        page.evaluate("__harness.calls.length = 0")
+        return page
+
+    def requests(page):
+        return page.evaluate("__harness.calls.filter(c => c.mode === 'compose').map(c => c.draft)")
+
+    for action, label in [('clear', 'S107 清空草稿撤销排队补写'), ('manual', 'S108 转手动撤销排队补写')]:
+        page = fresh(debounceMs=900)
+        page.wait_for_timeout(550)
+        page.evaluate("__harness.type('临时草稿请不要提交')")
+        page.wait_for_timeout(150)
+        if action == 'clear':
+            page.evaluate("__harness.type('')")
+        else:
+            page.locator('[data-composer-quill="settings-mode"]').select_option("manual")
+        page.wait_for_timeout(1100)
+        sent = requests(page)
+        record(label, not sent, repr(sent))
+        page.close()
+
+    page = fresh(mode='manual', nextEnabled=False)
+    page.evaluate("__harness.setComposeTiming({first:20,step:40}); __harness.type('分析一下测试结果')")
+    page.locator('[data-composer-input]').first.focus()
+    page.keyboard.press('Control+Shift+Space')
+    page.wait_for_selector('[data-composer-quill="proposal-preview"]')
+    page.wait_for_timeout(350)
+    page.evaluate("__harness.accept()")
+    page.wait_for_selector('[data-composer-quill="dock-undo"]')
+    page.wait_for_timeout(8500)
+    sent = requests(page)
+    record('S109 手动采纳后不自动再问', len(sent) == 1, repr(sent))
+    page.close()
+
+    page = fresh(nextEnabled=False)
+    page.evaluate("__harness.setComposeTiming({first:20,step:450}); __harness.type('帮我把这段曰志整理一下')")
+    page.wait_for_function("__harness.calls.some(c => c.mode === 'compose')")
+    page.wait_for_timeout(750)
+    page.evaluate("__harness.accept()")
+    early = page.evaluate("__harness.draft()")
+    page.wait_for_timeout(1600)
+    page.evaluate("__harness.accept()")
+    final = page.evaluate("__harness.draft()")
+    record('S110 改写只有定稿可以采纳', early == '帮我把这段曰志整理一下' and
+           final == '帮我把这段日志整理一下，找出报错的那几行。', repr((early, final)))
+    page.close()
+
+    page = fresh(nextEnabled=False)
+    picker = page.locator('[data-composer-quill="settings-model"]')
+    picker.select_option('deepseek::v4-flash')
+    page.evaluate("__harness.setComposeTiming({first:650,step:40}); __harness.type('讨论一下预算安排')")
+    page.wait_for_function("__harness.calls.some(c => c.mode === 'compose')")
+    picker.select_option('local::small')
+    page.wait_for_timeout(1600)
+    models = page.evaluate("__harness.calls.filter(c => c.mode === 'compose').map(c => c.model?.model)")
+    scopes = page.evaluate("""Object.values(JSON.parse(localStorage.getItem('dsh.composer-quill.suggestions') || '{}'))
+        .filter(entry => entry.items.length).map(entry => entry.scope)""")
+    record('S111 切换模型后作废旧响应并重新请求', models == ['v4-flash', 'small'] and
+           len(scopes) == 1 and scopes[0].startswith('local/small|'), repr((models, scopes)))
+    page.close()
+
+    page = fresh(mode='manual', nextEnabled=False)
+    page.evaluate("__harness.setComposeMode('fail-always'); __harness.type('只请求一次')")
+    page.locator('[data-composer-input]').first.focus()
+    page.keyboard.press('Control+Shift+Space')
+    page.wait_for_timeout(2200)
+    sent = requests(page)
+    record('S112 手动失败不自动重试', len(sent) == 1, repr(sent))
+    page.close()
 
 
 def main() -> int:
@@ -2561,6 +2640,7 @@ def main() -> int:
                f"请求的草稿长度={[len(text) for text in sent]}")
 
         verify_editor_snapshots(browser, errors)
+        verify_stability(browser)
         record("S9 无页面异常", not errors, f"errors={errors[:2]}")
         page.screenshot(path="daily-final.png")
 
@@ -2575,7 +2655,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 106
+EXPECTED_SCENARIOS = 112
 
 
 if __name__ == "__main__":

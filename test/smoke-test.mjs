@@ -1546,6 +1546,7 @@ await checkAsync('a cancelled stream leaves nothing to paint', async () => {
   face.ghost.clear()
   const cancelled = face.ghost.newRequest('s-cancel', '草稿', '')
   face.ghost.streamStart(cancelled, 'compose')
+  face.ghost.streamModeSet('append', undefined, cancelled)
   face.ghost.streamDelta('半句', cancelled)
   const mid = face.ghost.getSnapshot()
   face.ghost.cancel()
@@ -4638,6 +4639,107 @@ group('host: stream telemetry')
     }
   }
 
+  check('stability: append cache only stores the suffix and survives a reload', () => {
+    const c = moduleExports.__test
+    const draft = '原稿不应明文持久保存'
+    const items = [draft + '，请核对。']
+    c.saveSuggestion('cache-private', 'compose', draft, items, '', 'append')
+    assert.equal(window.localStorage.getItem('dsh.composer-quill.suggestions').includes(draft), false)
+    assert.deepEqual(c.loadSuggestion('cache-private', 'compose', draft), items)
+    c.saveSuggestion('cache-private', 'compose', draft, ['这是一条完整改写'], '', 'full')
+    assert.equal(c.loadSuggestion('cache-private', 'compose', draft), null)
+  })
+
+  await checkAsync('stability: mask file names, text and previews before sending them', () => withTempState(async dir => {
+    const file = join(dir, 'example.txt')
+    const marker = 'DummyOnlyQuill123'
+    const name = 'DB_PASSWORD=' + marker
+    const ctx = mkCtx(async function* () {})
+    ctx.get = nameOfService => nameOfService === 'fileUploads'
+      ? { resolve: () => ({ type: 'file', attachment: { name, bytes: statSync(file).size } }) }
+      : { fileHostPath: () => file }
+    for (const size of [0, 9500]) {
+      writeFileSync(file, 'safe line\n' + name + '\n' + 'x'.repeat(size))
+      const { note } = await host.__test.attachmentContent(ctx, 's-trace', [{ name, kind: 'file', receiptId: 'r' }])
+      assert.ok(note.includes('safe line'))
+      assert.ok(!note.includes(marker))
+    }
+  }))
+
+  await checkAsync('stability: provider messages stay out of the trace', () => withTempState(async dir => {
+    const ctx = mkCtx(async function* () { throw new Error('provider echoed PRIVATE-FIXTURE') })
+    await composeStream(ctx, { sessionId: 'trace-private', draft: '这是错误日志用例' }, mkRes(), new AbortController().signal)
+    const rows = await readTrace(dir, 'compose-stream-error')
+    assert.ok(rows.length)
+    assert.ok(!JSON.stringify(rows).includes('PRIVATE-FIXTURE'))
+  }))
+
+  await checkAsync('stability: a rewrite truncated twice never gets a final frame', async () => {
+    const ctx = mkCtx(async function* () {
+      yield { type: 'text-delta', text: 'REWRITE: 帮我看下这个报错，并把行号贴上。' }
+      yield { type: 'finish', reason: { kind: 'max-tokens' } }
+    })
+    const res = mkRes()
+    await composeStream(ctx, { sessionId: 'cut-rewrite', draft: '帮我看下这个报错' }, res, new AbortController().signal)
+    assert.ok(res.frames().includes('event: done'))
+    assert.ok(!res.frames().includes('event: final'))
+  })
+
+  await checkAsync('stability: controls and legacy rewrite wrappers never stream as append', async () => {
+    let seq = 0
+    for (const prefix of ['RERITE: ', 'REWRITE：', '{"text":"']) {
+      const ctx = mkCtx(async function* () {
+        yield { type: 'text-delta', text: prefix + '帮我看下这个报错' }
+        yield { type: 'text-delta', text: '，并把行号贴上。' + (prefix.startsWith('{') ? '"}' : '') }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })
+      const res = mkRes()
+      await composeStream(ctx, { sessionId: 'marked-' + ++seq, draft: '帮我看下这个报错' }, res, new AbortController().signal)
+      assert.ok(res.frames().includes('event: final'))
+      assert.ok(!res.frames().split('event: final')[0].includes('"mode":"append"'), prefix)
+    }
+  })
+
+  await checkAsync('stability: an unrelated invalid request does not trigger an effort retry', async () => {
+    let count = 0
+    const ctx = mkCtx(async function* () {
+      count++
+      throw new Error('invalid request: unknown model')
+    })
+    host.__test.resetEffortRefusals()
+    try {
+      await composeStream(ctx, { sessionId: 'invalid', draft: '帮我看下这个报错' }, mkRes(), new AbortController().signal)
+      assert.equal(count, 1)
+    } finally {
+      host.__test.resetEffortRefusals()
+    }
+  })
+
+  for (const checkUsage of [false, true]) {
+    await checkAsync('stability: budget retries ' + (checkUsage ? 'account for every attempt' : 'discard prior deltas'), async () => {
+      const before = usageSnapshot().lifetime
+      let count = 0
+      const ctx = mkCtx(async function* () {
+        const first = ++count === 1
+        yield { type: 'text-delta', text: first ? '初次返回的这一句被截断' : '第二轮已完整返回。' }
+        yield { type: 'usage', usage: { inputTokens: 100, outputTokens: first ? 10 : 20 } }
+        yield { type: 'finish', reason: { kind: first ? 'max-tokens' : 'stop' } }
+      })
+      const res = mkRes()
+      await composeStream(ctx, { sessionId: 'budget-' + checkUsage, draft: '帮我整理一下本次更新的结果' },
+        res, new AbortController().signal)
+      assert.equal(count, 2)
+      if (checkUsage) {
+        const after = usageSnapshot().lifetime
+        assert.deepEqual([after.calls - before.calls, after.input - before.input, after.output - before.output], [2, 200, 30])
+      } else {
+        const frames = res.frames()
+        assert.ok(frames.includes('第二轮已完整返回'))
+        assert.ok(!frames.includes('初次返回') || frames.indexOf('event: retract') > frames.indexOf('初次返回'))
+      }
+    })
+  }
+
   await checkAsync('a draft longer than the cap still reaches the model at its end', () => withTempState(async () => {
     const seen = []
     const ctx = mkCtx(() => [
@@ -6942,7 +7044,11 @@ group('the transition table is the state machine')
   const drive = (ghost, event, req, active = null) => {
     if (event.includes('streamStart')) return ghost.streamStart(req, 'compose')
     if (event.includes('begin')) return ghost.begin(req, 'compose')
-    if (event.includes('streamDelta')) return ghost.streamDelta('排一下', req)
+    if (event.includes('streamModeSet')) return ghost.streamModeSet('full', undefined, req)
+    if (event.includes('streamDelta')) {
+      ghost.streamModeSet(event.includes('追加') ? 'append' : 'full', undefined, req)
+      return ghost.streamDelta('排一下', req)
+    }
     if (event.includes('`streamDone` / `settle`') && event.includes('items 非空')) {
       ghost.streamFinal('把这段日志按时间顺序排一下', 'append', req)
       return ghost.streamDone(null, req)

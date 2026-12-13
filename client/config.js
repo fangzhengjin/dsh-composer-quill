@@ -143,6 +143,11 @@
         }
         const parsed = JSON.parse(raw)
         suggestionMemo = parsed !== null && typeof parsed === 'object' ? parsed : {}
+        // Prune old builds and old full-draft entries on first read, even if
+        // the user never generates another suggestion.
+        if (Object.values(suggestionMemo).some(entry => !currentSuggestion(entry, Date.now()))) {
+          writeSuggestions(suggestionMemo)
+        }
         return suggestionMemo
       } catch {
         suggestionRaw = null
@@ -152,7 +157,7 @@
     }
 
     function currentSuggestion(entry, now) {
-      if (entry?.build !== BUILD_TAG || !Array.isArray(entry.items) || !Number.isFinite(entry.at)) return false
+      if (entry?.format !== 2 || entry.build !== BUILD_TAG || !Array.isArray(entry.items) || !Number.isFinite(entry.at)) return false
       const ttl = entry.items.length === 0 ? NO_SUGGESTION_TTL_MS : SUGGEST_TTL_MS
       return now - entry.at <= ttl
     }
@@ -201,14 +206,7 @@
      * thinking effort; the browser-side store did not, so after switching model a
      * 24-hour-old answer kept being replayed as if the new model had said it.
      */
-    function configScope() {
-      /** @type {Record<string, any>} */
-      let config = DEFAULT_CONFIG
-      try {
-        config = currentConfig()
-      } catch {
-        // Storage unavailable: a stored suggestion is not worth failing a render for.
-      }
+    function configScope(config = currentConfig()) {
       const route = config.modelRoute
       const model = route === null || route === undefined ? 'follow' : `${route.provider}/${route.model}`
       return `${model}|${config.language}|${config.reasoning}`
@@ -246,9 +244,20 @@
     function saveSuggestion(sessionId, kind, draft, items, version = '', mode = '', attachmentKey = '') {
       if (sessionId === null || !Array.isArray(items) || items.length === 0) return
       const map = readSuggestions()
+      const base = draft.trimEnd()
+      const suffix = kind === 'compose' && base !== '' && items.every(item => item.startsWith(base))
+      // A rewrite can contain essentially the entire original draft. Keep it
+      // in the mounted store only. Legacy append callers may pass just a tail.
+      if (kind === 'compose' && (mode === 'full' || (!suffix && mode !== 'append'))) {
+        delete map[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId), attachmentKey)]
+        writeSuggestions(map)
+        return
+      }
       delete map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId), attachmentKey)]
       map[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId), attachmentKey)] = {
-        items,
+        format: 2,
+        suffix,
+        items: suffix ? items.map(item => item.slice(base.length)) : items,
         at: Date.now(),
         version: String(version ?? ''),
         // 'append' for a tail, 'full' for a rewrite or a next message: the display
@@ -270,6 +279,7 @@
       const map = readSuggestions()
       delete map[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId), attachmentKey)]
       map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId), attachmentKey)] = {
+        format: 2,
         items: [],
         at: Date.now(),
         version: '',
@@ -295,7 +305,8 @@
       // count as well refused perfectly good results right after a Session switch
       // (that count is fetched asynchronously and lags), which is what made
       // switching Sessions re-sample everything.
-      return entry.items.filter((item) => typeof item === 'string' && item !== '')
+      const values = entry.items.filter((item) => typeof item === 'string' && item !== '')
+      return entry.suffix === true ? values.map(item => draft.trimEnd() + item) : values
     }
 
     /** A finished turn makes every stored suggestion for that Session stale. */
@@ -313,6 +324,7 @@
     }
 
     function createConfigStore() {
+      readSuggestions()
       const store = createSnapshotStore(readConfig())
       return {
         getSnapshot: store.getSnapshot,
