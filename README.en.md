@@ -8,7 +8,7 @@ Quill adds inline suggestions to the composer in DeepSeek Harness (DSH). Pause m
 
 ## Install
 
-Supports DSH 0.2.x starting with `0.2.1-rc.2`, and all of 0.3.x. On desktop, open **Plugins** in the sidebar, choose **Add plugin**, and enter `dsh-composer-quill`. You can also run the command below.
+The compatibility declaration covers DSH 0.2.x starting with `0.2.1-rc.2` and all of 0.3.x, including prereleases and stable releases; `0.3.0-rc.2` is the version currently verified in practice. `0.4.0-0` and above require later explicit support. On desktop, open **Plugins** in the sidebar, choose **Add plugin**, and enter `dsh-composer-quill`. You can also run the command below.
 
 ```bash
 dsh plugin --profile desktop add dsh-composer-quill
