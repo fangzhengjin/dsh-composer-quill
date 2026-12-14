@@ -350,7 +350,12 @@
     function followRemainder(full, draft) {
       if (typeof full !== 'string' || full === '') return ''
       if (typeof draft !== 'string' || draft === '') return ''
-      return full.toLowerCase().startsWith(draft.toLowerCase()) ? full.slice(draft.length) : ''
+      const base = draft.trimEnd()
+      if (base === '' || !full.toLowerCase().startsWith(base.toLowerCase())) return ''
+      // The host joins English tails with one space. A user-supplied space,
+      // newline or indent already separates the words and stays in the editor.
+      const tail = full.slice(base.length)
+      return base !== draft && tail.startsWith(' ') ? tail.slice(1) : tail
     }
 
     /**

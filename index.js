@@ -1338,7 +1338,16 @@ function repeatedRewrite(draft, candidate) {
  * the tail is joined and cached.
  */
 function trimEcho(draft, tail) {
-  const a = Array.from((draft ?? '').trim())
+  const base = (draft ?? '').trim()
+  // A fallback can start a new sentence with the draft's last word in
+  // title case. Only consume an entire word, never part of an identifier.
+  if (/[a-z]$/i.test(base) && /^[a-z]/i.test(tail)) {
+    const last = /(?:^|\s)([a-z]{3,})$/i.exec(base)?.[1]
+    const first = /^[a-z]+(?=\s|$)/i.exec(tail)?.[0]
+    if (last && first && last.toLowerCase() === first.toLowerCase()) return tail.slice(first.length).trimStart()
+    return tail
+  }
+  const a = Array.from(base)
   const b = Array.from(tail ?? '')
   const most = Math.min(ECHO_MAX_CHARS, a.length, b.length)
   for (let n = most; n >= ECHO_MIN_CHARS; n -= 1) {
@@ -1347,89 +1356,73 @@ function trimEcho(draft, tail) {
   return tail ?? ''
 }
 
-function parseComposeReply(reply, draft, options = {}) {
-  const allowTail = options.allowTail !== false
-  const minTail = Number(options.minTail ?? 0)
-  // Whichever language the caller resolved (the setting, then the system one).
-  const language = options.language ?? ''
-  if (typeof reply !== 'string') return null
-  let text = reply.replace(/\r\n/g, '\n').trim()
-  if (text === '') return null
-  const marker = /^\s*rewrite\s*:\s*/i
-  // A misspelled marker is still a marker: `RERITE:` used to reach the composer
-  // verbatim, because the strict test below only accepts the exact spelling.
-  // Case-insensitive: the rules now name `SKIP:` as the way to say "nothing fits",
-  // and a model that answers `skip:` would otherwise be painted as the tail "skip:".
-  const control = /^\s*([A-Za-z]{4,12})\s*[:：]\s*/.exec(text)
-  let forcedRewrite = false
-  if (control !== null) {
-    const word = control[1].toUpperCase()
-    if (editDistance(word, 'REWRITE') <= 2) {
-      forcedRewrite = true
-      text = text.slice(control[0].length).trim()
-      if (text === '') return null
-    } else if (editDistance(word, 'SKIP') <= 1 || editDistance(word, 'NOOP') <= 1) {
-      return null
-    }
+// Read exactly one legacy envelope. Never extract a plausible substring
+// from a broken object, an array or prose surrounding an object.
+function replyBody(raw, field) {
+  if (typeof raw !== 'string') return null
+  let text = raw.replace(/\r\n/g, '\n').trim()
+  const fenced = text.startsWith('\x60\x60\x60')
+  if (fenced) {
+    const match = /^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i.exec(text)
+    if (!match) return null
+    text = match[1].trim()
   }
-  if (forcedRewrite || marker.test(text)) {
-    const rewritten = text.replace(marker, '').trim()
-    // The prompt carries a masked draft, so a rewrite can echo a redaction
-    // marker back. Never let that marker into the user's own message.
-    if (rewritten.includes('[redacted') && !draft.includes('[redacted')) return null
-    if (looksLikeMeta(rewritten)) return null
-    // A rewrite replaces the user's text, so it must be written in that text's
-    // language — an English rewrite of a Chinese draft is not usable.
-    if (wrongLanguage(rewritten, language)) return null
-    const composed = parseComposed(rewritten, draft, options.note ?? null)
+  if (!fenced && !text.startsWith('{') && !text.startsWith('[')) return text
+  try {
+    const value = JSON.parse(text)?.[field]
+    return typeof value === 'string' ? value.trim() : null
+  } catch {
+    return null
+  }
+}
+
+function controlOf(text) {
+  const match = /^([a-z]{4,12})\s*[:：]\s*/i.exec(text)
+  if (!match) return null
+  const word = match[1].toUpperCase()
+  const rest = text.slice(match[0].length).trim()
+  if (editDistance(word, 'REWRITE') <= 2) return { kind: 'rewrite', rest }
+  if (editDistance(word, 'SKIP') <= 1 || editDistance(word, 'NOOP') <= 1) return { kind: 'skip', rest }
+  return { kind: 'title', rest }
+}
+
+function isolatedLetter(text) {
+  return /^[a-z][.!?。！？]?$/i.test(String(text ?? '').trim())
+}
+
+// Validate the decoded text, including the sentence fallback. An ordinary
+// heading such as NOTE: is fine unless it introduces a copy of the draft.
+function usableReply(text, draft, language) {
+  if (!text || isolatedLetter(text) || isSkipWord(text) || looksLikeMeta(text) || isPunctuationOnly(text)) return false
+  if (/^(?:\{|\[\s*["{]|\x60{3})/.test(text)) return false
+  if (/\[redacted\b/i.test(text) || wrongLanguage(text, language)) return false
+  const control = controlOf(text)
+  return !control || (control.kind === 'title' && !restatesDraft(control.rest, draft))
+}
+
+function parseComposeReply(reply, draft, options = {}) {
+  if (typeof reply !== 'string') return null
+  const text = reply.replace(/\r\n/g, '\n').trim()
+  const control = controlOf(text)
+  if (control?.kind === 'skip') return null
+  const rewrite = control?.kind === 'rewrite'
+  if (rewrite || text.startsWith('{') || text.startsWith('[') || text.startsWith('\x60\x60\x60')) {
+    const composed = parseComposed(rewrite ? control.rest : text, draft, options.note ?? null, options.language)
     return composed === null ? null : { mode: 'full', text: composed }
   }
-  // With a very short draft the model can only guess; a fragment like "我。" is
-  // worse than nothing, so only a full rewrite is acceptable there.
-  // "SKIP" is the model saying it has nothing to add. Treated as a tail it used
-  // to be appended verbatim, so a draft could end up reading "... SKIP".
-  if (isSkipWord(text)) return null
-  if (!allowTail) return null
-  // A model that answers with {"text": …} is handing over a full message, not a
-  // tail. Unwrap it; anything else that still starts like JSON is a parse failure
-  // and must not reach the composer as literal syntax.
-  if (text.startsWith('{') || text.startsWith('[')) {
-    const composed = parseComposed(text, draft, options.note ?? null)
-    if (composed === null) return null
-    return { mode: 'full', text: composed }
-  }
-  const tail = trimEcho(draft, text.trim())
-  if (tail === '') return null
-  if (looksLikeMeta(tail)) return null
-  // "？" or "……" alone is not a completion: let the sentence fallback try.
-  if (isPunctuationOnly(tail)) return null
-  if (minTail > 0 && Array.from(tail).length < minTail) return null
-  // A Chinese draft must not be finished in English (or the reverse).
-  if (wrongLanguage(tail, language)) return null
-  // A model that restates the draft instead of appending to it is not a tail:
-  // treat that as "nothing to change" and let the sentence fallback decide.
-  if (restatesDraft(tail, draft)) return null
-  if (Array.from(tail).length > MAX_CANDIDATE_CHARS) return null
-  const joined = joinSentence(draft, tail)
-  return { mode: 'append', text: joined, tail }
+  if (options.allowTail === false) return null
+  const tail = trimEcho(draft, text)
+  if (!usableReply(tail, draft, options.language) || restatesDraft(tail, draft)) return null
+  const length = Array.from(tail).length
+  if (length < (options.minTail ?? 0) || length > MAX_CANDIDATE_CHARS) return null
+  return { mode: 'append', text: joinSentence(draft, tail), tail }
 }
 
 /** Read the finished-and-tidied message out of a plain-text (or legacy JSON) reply. */
-function parseComposed(reply, draft, note = null) {
-  if (typeof reply !== 'string') return null
-  let text = reply.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim()
-  const start = text.indexOf('{')
-  const end = text.lastIndexOf('}')
-  if (start >= 0 && end > start) {
-    try {
-      const parsed = JSON.parse(text.slice(start, end + 1))
-      if (typeof parsed?.text === 'string') text = parsed.text
-    } catch {
-      // Not JSON: keep the plain reply.
-    }
-  }
-  text = text.replace(/\r\n/g, '\n').replace(/[ \t]+$/gm, '').trim()
-  if (text === '') return null
+function parseComposed(reply, draft, note = null, language = '') {
+  const body = replyBody(reply, 'text')
+  if (!usableReply(body, draft, language)) return null
+  const text = body.replace(/\r\n/g, '\n').replace(/[ \t]+$/gm, '').trim()
   if (Array.from(text).length > MAX_NORMALIZED_CHARS) return null
   const original = draft.trim()
   // Nothing to show when the reply restates the draft.
@@ -1449,33 +1442,22 @@ function parseComposed(reply, draft, note = null) {
 }
 
 /** Read the appendable sentence out of the fallback reply. */
-function parseSentence(reply) {
-  if (typeof reply !== 'string') return null
-  if (isSentinel(reply)) return null
-  const fenced = reply.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim()
-  const start = fenced.indexOf('{')
-  const end = fenced.lastIndexOf('}')
-  let text = null
-  if (start >= 0 && end > start) {
-    try {
-      const parsed = JSON.parse(fenced.slice(start, end + 1))
-      if (typeof parsed?.sentence === 'string') text = parsed.sentence
-      // A JSON object without the field is not a sentence: treating the blob as
-      // one would paste raw JSON into the draft.
-      else if (parsed !== null && typeof parsed === 'object') return null
-    } catch {
-      // Fall through to a single-line reply.
-    }
-  }
-  if (text === null) text = fenced.split('\n')[0]
-  const line = cleanLine(text)
-  if (line === null) return null
+function parseSentence(reply, draft = '', language = '') {
+  const body = replyBody(reply, 'sentence')
+  if (!body) return null
+  const raw = cleanLine(body.split('\n')[0])
+  if (!raw || restatesDraft(raw, draft)) return null
+  const line = trimEcho(draft, raw)
+  if (!usableReply(line, draft, language) || restatesDraft(line, draft)) return null
   if (Array.from(line).length > MAX_CANDIDATE_CHARS) return null
   return line
 }
 
+// Only errors constructed here contain messages meant for the caller.
+// Provider exceptions can have the same status codes and include user text.
+const REQUEST_ERROR = Symbol('composer-quill.request-error')
 function httpError(message, statusCode) {
-  return Object.assign(new Error(message), { statusCode })
+  return Object.assign(new Error(message), { statusCode, [REQUEST_ERROR]: true })
 }
 
 function readJson(req, signal) {
@@ -2500,8 +2482,7 @@ async function composeStream(ctx, { sessionId, draft, locale, forced, epoch = 0,
       send('error', { message: 'cancelled' })
     } else {
       status = 'error'
-      const message = error instanceof Error ? error.message : String(error)
-      trace('compose-stream-error', { message })
+      trace('compose-stream-error', { sessionId: clampSessionId(sessionId), statusCode: error?.statusCode ?? 500 })
       send('error', { message: 'prediction failed' })
     }
     try { res.end() } catch { /* already closed */ }
@@ -2584,40 +2565,36 @@ async function computeCompose(ctx, options, lead, stream, plan) {
   }
 
   // A rejected rewrite can still have a useful next sentence.
+  // Do not make fallback tokens actionable until the whole sentence is safe.
+  stream?.fallback()
   const second = await ask(ctx, session, events, SENTENCE_RULES, sentencePrompt(shared),
-    signal, stream?.fallback(), 'compose', route, [], stream?.fallback)
-  const sentence = second.finish?.kind === 'max-tokens' ? null : parseSentence(second.text)
+    signal, undefined, 'compose', route, lead)
+  const sentence = second.finish?.kind === 'max-tokens' ? null : parseSentence(second.text, draft, language)
   const empty = reason => ({ kind, text: null, reason, model: second.route })
   if (sentence === null) return empty('unchanged')
   if (repeatsConversation(sentence, events)) return { kind, text: null, reason: 'echo' }
-  if (isSkipWord(sentence) || restatesDraft(sentence, draft)) return empty('restated-draft')
-  if (wrongLanguage(sentence, language)) return empty('wrong-language')
   return { kind, text: joinSentence(draft, sentence), fallback: 'sentence', model: second.route }
 }
 
 async function produceCompose(ctx, options) {
   const { sessionId, draft, send, receivedAt, progress = null, suggestionId = nextSuggestionId(draft) } = options
-  const stream = createComposeStream({ send, suggestionId, sessionId, receivedAt, progress, trace, isSentinel })
-  try {
-    const result = await computePrediction(ctx, { ...options, kind: 'compose', cleanDraft: draft }, stream)
-    if (typeof result.text === 'string') {
-      const path = result.fallback ?? stream.path
-      captureSuggestion(options.capture === true, {
-        sessionId, path, mode: result.mode ?? 'append', draft, text: result.text,
-        verbs: assistantVerbs(options.events), progress, id: suggestionId,
-      })
-    }
-    stream.finish(result)
-    return result
-  } catch (error) {
-    if (error?.[ABORTED] === true) {
-      send('error', { message: 'cancelled' })
-    } else {
-      const message = error instanceof Error ? error.message : String(error)
-      trace('compose-stream-error', { message })
-      send('error', { message: 'prediction failed' })
-    }
+  const stream = createComposeStream({
+    send, suggestionId, sessionId, receivedAt, progress, trace,
+    isSentinel: text => isSentinel(text) || isolatedLetter(text),
+    echoesDraft: text => trimEcho(draft, text) !== text,
+  })
+  // The request pool must observe failures. Each transport owns its error
+  // response, including the connection that started the shared work.
+  const result = await computePrediction(ctx, { ...options, kind: 'compose', cleanDraft: draft }, stream)
+  if (typeof result.text === 'string') {
+    const path = result.fallback ?? stream.path
+    captureSuggestion(options.capture === true, {
+      sessionId, path, mode: result.mode ?? 'append', draft, text: result.text,
+      verbs: assistantVerbs(options.events), progress, id: suggestionId,
+    })
   }
+  stream.finish(result)
+  return result
 }
 
 /**
@@ -2994,15 +2971,12 @@ async function handlePredict(ctx, token, req, res) {
       return
     }
     const statusCode = typeof error?.statusCode === 'number' ? error.statusCode : 500
-    trace('error', { statusCode, message: error instanceof Error ? error.message : String(error) })
+    const invalidRequest = error?.[REQUEST_ERROR] === true && statusCode < 500
+    trace('error', { statusCode })
     respond(res, statusCode, {
       error: {
-        code: statusCode === 504 ? 'prediction-timeout' : statusCode >= 500 ? 'prediction-failed' : 'invalid-request',
-        // Provider errors carry request fragments and quota details: keep those
-        // in the local log instead of a response body.
-        message: statusCode >= 500
-          ? 'prediction failed; see the composer-quill log for details'
-          : (error instanceof Error ? error.message : String(error)),
+        code: statusCode === 504 ? 'prediction-timeout' : invalidRequest ? 'invalid-request' : 'prediction-failed',
+        message: invalidRequest ? error.message : 'prediction failed; see the composer-quill log for details',
       },
     })
   } finally {

@@ -448,7 +448,7 @@
           // draft behind, and painting it would put the character the user just
           // typed on screen a second time.
           anchor = 'caret'
-          ghostLayer.render({ inlineText: followRemainder(data.fullText, editorText.replace(/\s+$/, '')), anchor: 'caret', id: ghost.suggestionId() })
+          ghostLayer.render({ inlineText: followRemainder(data.fullText, editorText), anchor: 'caret', id: ghost.suggestionId() })
         } else if (data.historyActive && caretAtEnd()) {
           anchor = 'caret'
           ghostLayer.render({ inlineText: data.proposal, anchor: 'caret', id: '' })
@@ -1204,7 +1204,7 @@
             && storedText !== ''
             && storedDraft !== draft
             && draft.replace(/\s+$/, '').startsWith(storedDraft.replace(/\s+$/, ''))
-            && followRemainder(storedText, draft.replace(/\s+$/, '')) !== ''
+            && followRemainder(storedText, draft) !== ''
           if (covered && dockBooking.current.covered !== draft) {
             sendDock({ type: 'covered', draft })
             report('covered', { sessionId, draftLength: draft.length, detail: 'prefix-extension' })

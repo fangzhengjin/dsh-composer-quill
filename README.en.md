@@ -67,7 +67,7 @@ Open **Settings → Quill** to toggle Next message and Completion independently.
 | Model used by the plugin | follow the session | Select a separate model from the routes configured in DSH. |
 | Thinking | off | A higher level may raise latency and cost. |
 | Pause | 120 ms | Pause before an automatic completion, 80–2000 ms. Drafts of 1–3 characters wait at least 450 ms. With the default setting, steady typing on longer drafts can extend the pause to 300 ms to avoid requesting each partial draft. |
-| Timeout | 20000 ms | Per-request timeout, 3000–60000 ms. |
+| Timeout | 20000 ms | Browser wait of 3000–60000 ms. Streaming resets this timer on each event. The host also limits a request to 30 seconds. |
 
 </details>
 
@@ -75,7 +75,7 @@ Open **Settings → Quill** to toggle Next message and Completion independently.
 
 For bug reports, use **Settings → Quill → Diagnostics** to copy the versions, client revision, install source, and load status. If Quill settings are missing, include your DSH and Quill versions and how you installed the plugin.
 
-Model requests use the route configured in DSH and may include your draft, relevant conversation, and supported attachments. Quill masks common credential patterns in filenames and text excerpts. Images are sent without redaction. Browser storage retains appended text and next-message candidates. The local host cache can still contain full rewrites. Remove private details before sharing logs. [Security notes](SECURITY.md) · [Logging and development](docs/DEVELOPMENT.md) · [Report an issue](https://github.com/yugyq/dsh-composer-quill/issues)
+Model requests use the route configured in DSH and may include your draft, relevant conversation, and supported attachments. If the first completion is unusable, Quill may request a follow-up sentence with the same attachment content. The provider may charge again for text and images. Quill masks common credential patterns in filenames and text excerpts. Images are sent without redaction. Browser storage retains appended text and next-message candidates. The local host cache can still contain full rewrites. Remove private details before sharing logs. [Security notes](SECURITY.md) · [Logging and development](docs/DEVELOPMENT.md) · [Report an issue](https://github.com/yugyq/dsh-composer-quill/issues)
 
 ## Develop
 

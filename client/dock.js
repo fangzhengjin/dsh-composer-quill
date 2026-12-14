@@ -318,7 +318,7 @@
       // that this render was handed. Between a keystroke and the state that
       // follows it the two disagree for a frame, and trimming against the older
       // one paints the character the user just typed a second time.
-      const remainder = followRemainder(composed, liveText.replace(/\s+$/, ''))
+      const remainder = followRemainder(composed, liveText)
       // The draft these candidates answer is the one that produced them — not the
       // request currently in flight. While a longer draft is being answered the
       // store keeps the older candidates, and they belong to the older draft.

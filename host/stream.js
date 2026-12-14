@@ -1,15 +1,19 @@
 // Live deltas are a provisional preview. Buffer a possible REWRITE marker
 // until its mode is known, then reconcile with the authoritative parsed reply.
-export function createComposeStream({ send, suggestionId, sessionId, receivedAt, progress, trace, isSentinel }) {
+export function createComposeStream({ send, suggestionId, sessionId, receivedAt, progress, trace, isSentinel, echoesDraft }) {
   let path = 'main'
   let head = ''
   let mode = null
+  let waitForFinal = false
   const marker = /^rewrite\s*[:：]\s*/i
   // A control word or legacy JSON wrapper may declare a rewrite. Wait for
   // the parser to choose the authoritative mode before making it actionable.
   const structured = /^(?:[a-z]{4,12}\s*[:：]|\{|\x60{3})/i
   function emit(text) {
-    if (text !== '') send('delta', { text })
+    // A bracket can start a split redaction placeholder. Keep the remaining
+    // bytes private until the final parser has checked the whole reply.
+    if (text.includes('[')) waitForFinal = true
+    if (!waitForFinal && text !== '') send('delta', { text })
   }
   function decide() {
     if (isSentinel(head)) {
@@ -18,6 +22,7 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
     }
     const cleaned = head.trimStart()
     mode = structured.test(cleaned) ? 'full' : 'append'
+    if (mode === 'append' && echoesDraft(cleaned)) waitForFinal = true
     send('start', { mode })
     emit(cleaned.replace(marker, ''))
     head = ''
@@ -66,12 +71,12 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
     head = ''
     if (mode !== null) send('retract', { mode: 'append' })
     mode = null
+    waitForFinal = false
   }
 
   function fallback() {
     send('retract', { mode: 'append' })
     mode = 'append'
-    return emit
   }
 
   function finish(result) {

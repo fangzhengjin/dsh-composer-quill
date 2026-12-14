@@ -769,6 +769,21 @@ check('a one-character draft is asked for a full short sentence', () => {
     assert.equal(seen[0].provider, 'session-provider', 'a broken override falls back to the session')
   })
 
+  await checkAsync('quality: the prediction route never exposes upstream 4xx details', async () => {
+    const original = ctx.llm.stream
+    try {
+      ctx.llm.stream = async function* () {
+        throw Object.assign(new Error('PRIVATE-PROVIDER-DETAIL'), { statusCode: 429 })
+      }
+      const { status, body } = await request({ sessionId: 's-fake', draft: '检查本次上游失败的提示', mode: 'compose' })
+      assert.equal(status, 429)
+      assert.doesNotMatch(body, /PRIVATE-PROVIDER-DETAIL/)
+      assert.equal(JSON.parse(body).error.code, 'prediction-failed')
+    } finally {
+      ctx.llm.stream = original
+    }
+  })
+
   await checkAsync('compose falls back to an appended sentence when the model says unchanged', async () => {
     call = 0
     const { status, body } = await request({ sessionId: 's-fake', mode: 'compose', draft })
@@ -4639,6 +4654,162 @@ group('host: stream telemetry')
     }
   }
 
+  check('quality: English joins remove whole-word echoes but preserve word fragments', () => {
+    const draft = 'Please review the failing build logs and list '
+    const tail = text => host.__test.parseComposeReply(text, draft, { language: 'en' })?.text
+    assert.equal(tail('List the suspected root cause for each failure.'), draft + 'the suspected root cause for each failure.')
+    assert.equal(tail('listening ports.'), draft + 'listening ports.')
+    assert.equal(host.__test.trimEcho('Please recheck', 'check results'), 'check results')
+    assert.equal(host.__test.trimEcho('Please list', 'list_items here'), 'list_items here')
+    assert.equal(host.__test.trimEcho('Please summarize', 'Summarize all findings'), 'all findings')
+    assert.equal(host.__test.trimEcho('请整理日志', '日志并标明行号'), '并标明行号')
+  })
+
+  await checkAsync('quality: live and fallback English continuations never offer list twice', async () => {
+    const draft = 'Please review the failing build logs and list '
+    for (const fallback of [true, false]) {
+      let calls = 0
+      const ctx = mkCtx(async function* () {
+        if (++calls === 1 && fallback) yield { type: 'text-delta', text: 'SKIP' }
+        else {
+          yield { type: 'text-delta', text: 'List the suspected root cause' }
+          yield { type: 'text-delta', text: ' for each failure.' }
+        }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })
+      const res = mkRes()
+      await composeStream(ctx, { sessionId: 'english-join-' + fallback, draft, locale: 'en' }, res, new AbortController().signal)
+      assert.ok(res.frames().includes(draft + 'the suspected root cause for each failure.'), res.frames())
+      assert.ok(!res.frames().includes('List the suspected'), res.frames())
+      assert.equal(calls, fallback ? 2 : 1)
+    }
+  })
+
+  await checkAsync('quality: reject an isolated Latin letter before preview and retry the fallback', async () => {
+    const draft = 'Please review the failing build logs and list '
+    for (const [index, fallback] of ['R.', 'the affected modules.'].entries()) {
+      let count = 0
+      const ctx = mkCtx(async function* () {
+        yield { type: 'text-delta', text: ++count === 1 ? 'R' : fallback }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })
+      const res = mkRes()
+      await composeStream(ctx, { sessionId: 'one-letter-' + index, draft, locale: 'en' }, res, new AbortController().signal)
+      assert.equal(count, 2)
+      assert.ok(!res.frames().includes('event: delta'))
+      assert.equal(res.frames().includes('event: final'), index === 1)
+      if (index === 1) assert.ok(res.frames().includes(draft + fallback))
+    }
+    assert.ok(host.__test.parseComposeReply('R packages', draft, { language: 'en' }))
+    assert.ok(host.__test.parseComposeReply('42', draft, { language: 'en' }))
+  })
+
+  const qualityDraft = '帮我整理这段构建日志，先标出失败的步骤，再列出'
+  check('quality: decoded values cannot contain another response wrapper', () => {
+    const inner = JSON.stringify({ text: '请把这份构建记录按步骤分组，保留时间戳。' })
+    assert.equal(host.__test.parseComposeReply(JSON.stringify({ text: inner }), qualityDraft), null)
+    assert.equal(host.__test.parseSentence(JSON.stringify({ sentence: inner })), null)
+  })
+  const qualityReply = text => host.__test.parseComposeReply(text, qualityDraft, { language: 'zh' })
+  check('quality: malformed envelopes and arrays cannot become a rewrite', () => {
+    for (const raw of ['{"foo":"这里没有正确的字段，请给出解决方案"}', '["这里不是一条有效的整段改写"]',
+      '{"text":"这是被截断的补写，没有收尾', '{"text":"这是一个合法字段，外面还有不合法的内容"} extra',
+      'REWRITE: {"text":null}', '\x60\x60\x60json\n{"text":"缺了结束标记的草稿，不可使用"}']) {
+      assert.equal(qualityReply(raw), null, raw)
+    }
+    const valid = '请帮我按时间整理构建日志，标明每个失败步骤和行号。'
+    assert.equal(qualityReply(JSON.stringify({ text: valid })).text, valid)
+    assert.equal(qualityReply('\x60\x60\x60json\n' + JSON.stringify({ text: valid }) + '\n\x60\x60\x60').text, valid)
+  })
+
+  check('quality: validate language and placeholders after decoding JSON', () => {
+    for (const text of ['Please list the failed jobs and group them by owner.', '[redacted token] 请重新生成这段描述',
+      '请把这些构建结果输出到 [REDACTED SECRET] 中', 'REWRITE: 这些内容不能绕过内层校验']) {
+      assert.equal(qualityReply(JSON.stringify({ text })), null, text)
+    }
+    assert.equal(qualityReply('，再检查 [redacted] 这个字段。'), null)
+  })
+
+  check('quality: discard control-prefixed echoes without removing ordinary titles', () => {
+    for (const prefix of ['RERUN: ', 'RESTART：']) assert.equal(qualityReply(prefix + qualityDraft + '错误码'), null)
+    assert.equal(qualityReply('NOTE: 请保留原始时间戳').mode, 'append')
+    assert.equal(qualityReply('RERUN: 请保留原始时间戳').mode, 'append')
+  })
+
+  check('quality: fallback rejects malformed wrappers and control text', () => {
+    for (const text of ['REWRITE: 请覆盖我的消息', 'RERITE：请替换原文', '{"sentence":"SKIP: no"}',
+      '{"sentence":"[redacted secret]"}', '{"sentence":"尚未完成', '……', '["错误格式"]']) {
+      assert.equal(host.__test.parseSentence(text), null, text)
+    }
+    assert.equal(host.__test.parseSentence('请保留 {path} 变量。'), '请保留 {path} 变量。')
+  })
+
+  await checkAsync('quality: fallback never streams rejected text or raw JSON', async () => {
+    for (const [index, reply] of ['REWRITE: 不应提前出现的整段替换', '{"sentence":"请保留原始时间戳。"}',
+      'RESTART: ' + qualityDraft + '错误码', 'Please list all the failures and sort by time.'].entries()) {
+      let calls = 0
+      const ctx = mkCtx(async function* () {
+        yield { type: 'text-delta', text: ++calls === 1 ? 'SKIP' : reply }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })
+      const res = mkRes()
+      await composeStream(ctx, { sessionId: 'quality-fallback-' + index, draft: qualityDraft, locale: 'zh' }, res, new AbortController().signal)
+      assert.equal(calls, 2)
+      assert.ok(!res.frames().includes('event: delta'), res.frames())
+      assert.equal(res.frames().includes('event: final'), index === 1)
+      if (index === 1) assert.ok(res.frames().includes('请保留原始时间戳。'))
+    }
+  })
+
+  await checkAsync('quality: a split redaction marker stays out of the append preview', async () => {
+    const ctx = mkCtx(async function* () {
+      for (const text of ['，并把所有相关的字段整理如下', ' [red', 'acted token]']) yield { type: 'text-delta', text }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })
+    const res = mkRes()
+    await composeStream(ctx, { sessionId: 'quality-preview', draft: qualityDraft }, res, new AbortController().signal)
+    assert.ok(!res.frames().includes('[red'), res.frames())
+    assert.ok(!res.frames().includes('event: final'))
+  })
+
+  await checkAsync('quality: fallback reuses the resolved attachment blocks', async () => {
+    const calls = []
+    const ctx = mkCtx(() => [])
+    ctx.get = name => name === 'fileUploads' ? { resolve: () => ({ type: 'image', attachment: { attachmentId: 'fixture' } }) } : null
+    ctx.llm.stream = async function* (options) {
+      calls.push(options.messages[0].content.slice(0, -1))
+      yield { type: 'text-delta', text: calls.length === 1 ? 'SKIP' : '请根据截图标注错误位置。' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+    await host.__test.predict(ctx, { sessionId: 'quality-picture', mode: 'compose', draft: qualityDraft,
+      attachments: [{ kind: 'image', name: 'sample.png', receiptId: 'fixture', bytes: 12 }] }, new AbortController().signal)
+    assert.equal(calls.length, 2)
+    assert.deepEqual(calls[0].map(block => block.type), ['image', 'text'])
+    assert.deepEqual(calls[1], calls[0])
+  })
+
+  await checkAsync('quality: SSE and JSON waiters share one failure and a fresh retry', async () => {
+    let calls = 0
+    const ctx = mkCtx(async function* () {
+      if (++calls === 1) throw new Error('provider echoed PRIVATE-FIXTURE')
+      yield { type: 'text-delta', text: '对应的错误码。' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })
+    const req = { sessionId: 'quality-shared', mode: 'compose', draft: qualityDraft }
+    const signal = () => new AbortController().signal
+    const a = mkRes(), b = mkRes()
+    const results = await Promise.allSettled([composeStream(ctx, req, a, signal()), composeStream(ctx, req, b, signal()),
+      host.__test.predict(ctx, req, signal())])
+    assert.equal(calls, 1)
+    assert.deepEqual(results.map(r => r.status), ['fulfilled', 'fulfilled', 'rejected'])
+    for (const res of [a, b]) {
+      assert.equal((res.frames().match(/event: error/g) ?? []).length, 1)
+      assert.doesNotMatch(res.frames(), /PRIVATE-FIXTURE|event: done/)
+    }
+    assert.ok((await host.__test.predict(ctx, req, signal())).text.includes('错误码'))
+    assert.equal(calls, 2)
+  })
+
   check('stability: append cache only stores the suffix and survives a reload', () => {
     const c = moduleExports.__test
     const draft = '原稿不应明文持久保存'
@@ -7545,11 +7716,11 @@ await checkAsync('cancelled stream cleanup cannot retry the model or cache a lat
         async return() { controller.abort(); return { done: true } },
       }
     } } }
-    await host.__test.produceCompose(ctx, {
+    await assert.rejects(host.__test.produceCompose(ctx, {
       sessionId: key, session: { id: key }, key, events: [], draft: '请帮我看一下日志',
       signal: controller.signal, route: { provider: 'test', model: 'cancel' },
       send: event => frames.push(event), receivedAt: Date.now(),
-    })
+    }), { name: 'AbortError' })
     assert.equal(calls, 1)
     assert.equal(host.__test.cached(key), undefined)
     assert.equal(frames.includes('final'), false)

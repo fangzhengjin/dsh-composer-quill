@@ -276,7 +276,7 @@
       const insert = (text) => typeof actions?.insertText === 'function'
         && actions.insertText(text, actions.captureInsertion?.()) !== false
       const append = (full, before, accepted) => {
-        const chunk = followRemainder(full, before.trimEnd())
+        const chunk = followRemainder(full, before)
         if (chunk === '') return false
         const after = before + chunk
         // A completion always belongs at the end, even with the caret inside.

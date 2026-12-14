@@ -29,8 +29,8 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.34.4'
-    const CLIENT_REVISION = 'fbec44d1797d'
+    const BUILD = '0.35.0'
+    const CLIENT_REVISION = 'aa2a69103951'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -2086,7 +2086,12 @@ const COVERED_DEBOUNCE_MS = 1200
     function followRemainder(full, draft) {
       if (typeof full !== 'string' || full === '') return ''
       if (typeof draft !== 'string' || draft === '') return ''
-      return full.toLowerCase().startsWith(draft.toLowerCase()) ? full.slice(draft.length) : ''
+      const base = draft.trimEnd()
+      if (base === '' || !full.toLowerCase().startsWith(base.toLowerCase())) return ''
+      // The host joins English tails with one space. A user-supplied space,
+      // newline or indent already separates the words and stays in the editor.
+      const tail = full.slice(base.length)
+      return base !== draft && tail.startsWith(' ') ? tail.slice(1) : tail
     }
 
     /**
@@ -2536,7 +2541,7 @@ const COVERED_DEBOUNCE_MS = 1200
       const insert = (text) => typeof actions?.insertText === 'function'
         && actions.insertText(text, actions.captureInsertion?.()) !== false
       const append = (full, before, accepted) => {
-        const chunk = followRemainder(full, before.trimEnd())
+        const chunk = followRemainder(full, before)
         if (chunk === '') return false
         const after = before + chunk
         // A completion always belongs at the end, even with the caret inside.
@@ -3636,7 +3641,7 @@ const COVERED_DEBOUNCE_MS = 1200
           // draft behind, and painting it would put the character the user just
           // typed on screen a second time.
           anchor = 'caret'
-          ghostLayer.render({ inlineText: followRemainder(data.fullText, editorText.replace(/\s+$/, '')), anchor: 'caret', id: ghost.suggestionId() })
+          ghostLayer.render({ inlineText: followRemainder(data.fullText, editorText), anchor: 'caret', id: ghost.suggestionId() })
         } else if (data.historyActive && caretAtEnd()) {
           anchor = 'caret'
           ghostLayer.render({ inlineText: data.proposal, anchor: 'caret', id: '' })
@@ -4392,7 +4397,7 @@ const COVERED_DEBOUNCE_MS = 1200
             && storedText !== ''
             && storedDraft !== draft
             && draft.replace(/\s+$/, '').startsWith(storedDraft.replace(/\s+$/, ''))
-            && followRemainder(storedText, draft.replace(/\s+$/, '')) !== ''
+            && followRemainder(storedText, draft) !== ''
           if (covered && dockBooking.current.covered !== draft) {
             sendDock({ type: 'covered', draft })
             report('covered', { sessionId, draftLength: draft.length, detail: 'prefix-extension' })
@@ -4751,7 +4756,7 @@ const COVERED_DEBOUNCE_MS = 1200
       // that this render was handed. Between a keystroke and the state that
       // follows it the two disagree for a frame, and trimming against the older
       // one paints the character the user just typed a second time.
-      const remainder = followRemainder(composed, liveText.replace(/\s+$/, ''))
+      const remainder = followRemainder(composed, liveText)
       // The draft these candidates answer is the one that produced them — not the
       // request currently in flight. While a longer draft is being answered the
       // store keeps the older candidates, and they belong to the older draft.

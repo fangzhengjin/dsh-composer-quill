@@ -1,6 +1,6 @@
 # 接口与流式协议
 
-> 适用版本：0.34.4 ｜ 五条路由、两种响应形态（JSON / SSE）
+> 适用版本：0.35.0 ｜ 五条路由、两种响应形态（JSON / SSE）
 
 ## 1. 鉴权
 
@@ -65,6 +65,8 @@
 
 `compose` 走 JSON 时返回 `{kind:'compose', text, mode, id}`，`text` 是**整条建议**；`fallback:'sentence'` 表示这是句子兜底的结果。
 
+旧版模型回复只接受完整的 JSON 对象。整段改写读取字符串字段 `text`，兜底读取 `sentence`。缺字段、截断和嵌套包装均不作为正文。解析后检查控制词、脱敏标记、语言和复述。普通标题可以保留，标题后紧跟原稿的复制内容会被拦下。
+
 ### 2.3 SSE 响应（`mode=compose` 且 `accept: text/event-stream`）
 
 ```
@@ -115,7 +117,7 @@ start{full} → delta{改写文本} ×N → final{整条, full} → done{mode:'f
 **C. 句子兜底**
 
 ```
-start{append} → delta{…} … → retract{append} → delta{一句可追加的话} → final{草稿+句子} → done{fallback:'sentence'}
+start{append} → delta{…} … → retract{append} → final{草稿+句子} → done{fallback:'sentence'}
 ```
 
 **D. 命中缓存 / 无需修改**
@@ -136,7 +138,7 @@ start{full} → done{reason:'unchanged', cached:true}  // 缓存里记着「无�
 | 409 | 会话未在本 Host 加载 / 无可用模型路由 | **退避重试**（1 s / 4 s / 12 s，最多 3 次） |
 | 413 | body 超限 | 失败 |
 | 499 | 请求被取消（客户端断开） | 忽略 |
-| 500 / 504 | 模型失败 / 超时 | 失败 → 1.2 s 后自动重试一次 |
+| 500 / 504 | 模型失败 / 超时 | 自动模式下可在 1.2 s 后重试一次，仅手动模式等待用户操作 |
 
 SSE 路径的状态码在 `flushHeaders()` 之前确定：会话不活会在发流之前就返回 409，而不是伪装成 200 + error 帧。
 
@@ -144,7 +146,7 @@ SSE 路径的状态码在 `flushHeaders()` 之前确定：会话不活会在发�
 
 带令牌的 `POST /composer-quill/usage` 也接受 `{"diagnostics":true}`，返回 `{diagnostics:{dshVersion,hostVersion,source,clientBundle}}`。该查询只读，优先于同一请求中的 `reset`。无法识别的宿主版本为 `null`，无法确认的安装来源为 `unknown`。
 
-同一套映射也用在 `/composer-quill/history`、`/usage`、`/models`：4xx 保留原义（`invalid-request` / `body-too-large`），5xx 只回一句「see the composer-quill log for details」——provider 的原文（请求片段、配额数字、上游 host）只进本地日志，不进响应体。
+预测接口保留本地请求校验错误的说明。上游模型抛出的错误即使带有 4xx 状态码，也只返回通用失败信息。并发共享同一任务时，模型失败经请求池传播，每条 SSE 连接各自发送一次 `error`。
 
 ## 3. `POST /composer-quill/history`
 

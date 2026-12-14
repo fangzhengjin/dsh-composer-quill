@@ -15,7 +15,7 @@ Only the prompt sent to your model provider, and only what that prompt contains:
 
 Before the prompt is sent, thirteen shapes are replaced with `[redacted …]`: PEM private keys, AWS `AKIA…`, GitHub `ghp_` / `github_pat_`, OpenAI `sk-…`, Stripe `sk_live_`, Slack `xox…`, JWTs, `Bearer …` tokens, connection strings with a password (`postgres://user:pass@host/db`), `password=` / `secret=` / `token=` style assignments (including prefixed names such as `DB_PASSWORD`), `Authorization:` / `Cookie:` / `X-Api-Key:` header lines, and long base64 blobs (mixed case plus a digit, so prose and identifiers stay readable).
 
-The same rules apply to drafts, filenames in the prompt, text files and previews. Masking runs before the text is clipped for display in the prompt. Pattern matching may miss sensitive data, especially incomplete or unfamiliar formats. Image contents are not scanned. Disable suggestions before attaching confidential material.
+The same rules apply to drafts, filenames in the prompt, text files and previews. Masking runs before the text is clipped for display in the prompt. Pattern matching may miss sensitive data, especially incomplete or unfamiliar formats. Image contents are not scanned. When Quill asks for a fallback sentence, the same provider receives the resolved attachment blocks again, including any images. Disable suggestions before attaching confidential material.
 
 There is no telemetry, no analytics endpoint, no update check, and no third-party server. The only network calls are the ones made by DSH itself to your model provider.
 

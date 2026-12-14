@@ -114,6 +114,32 @@ def verify_editor_snapshots(browser, errors):
         page.close()
 
 
+def verify_spacing(browser):
+    cases = []
+    for suffix in ["", " ", "   ", "\n  "]:
+        page = browser.new_page()
+        page.set_default_timeout(4500)
+        page.goto(URL)
+        page.wait_for_function("window.__harnessReady === true")
+        page.evaluate(r"""() => {
+            const original = window.fetch
+            window.fetch = async (url, init) => {
+                if (JSON.parse(init.body).mode !== 'compose') return original(url, init)
+                const text = 'Please check the build logs.'
+                const events = [['start', {mode:'append'}], ['final', {mode:'append', text}], ['done', {mode:'append'}]]
+                return new Response(events.map(([event, data]) => 'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n').join(''),
+                    {headers: {'Content-Type':'text/event-stream'}})
+            }
+        }""")
+        page.evaluate("s => __harness.type('Please check' + s)", suffix)
+        page.wait_for_selector('[data-composer-quill="proposal-preview"]')
+        page.evaluate("__harness.accept()")
+        actual = page.evaluate("__harness.draft()")
+        cases.append((actual, "Please check" + (suffix or " ") + "the build logs."))
+        page.close()
+    record("S113 英文接缝保留用户的空白和缩进", all(a == b for a, b in cases), repr(cases))
+
+
 def verify_stability(browser):
     def fresh(**settings):
         page = browser.new_page()
@@ -2641,6 +2667,7 @@ def main() -> int:
 
         verify_editor_snapshots(browser, errors)
         verify_stability(browser)
+        verify_spacing(browser)
         record("S9 无页面异常", not errors, f"errors={errors[:2]}")
         page.screenshot(path="daily-final.png")
 
@@ -2655,7 +2682,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 112
+EXPECTED_SCENARIOS = 113
 
 
 if __name__ == "__main__":

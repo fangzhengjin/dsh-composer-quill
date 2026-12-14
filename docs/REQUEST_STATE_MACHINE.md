@@ -2,7 +2,7 @@
 
 > **状态：已实施（0.31.33）。** `request()` 先问 `gateFor()`，再按返回的 `effects` 执行；顺序写法的闸门链已删除。
 >
-> 适用版本：0.34.4 ｜ `gateFor()` 与 `request()` 相邻（`client/hooks.js`）
+> 适用版本：0.35.0 ｜ `gateFor()` 与 `request()` 相邻（`client/hooks.js`）
 >
 > **行号说明**：下表「现状行」是 0.31.65 单文件 `client.js` 的行号。0.32.0 起 `client.js` 由 `client/` 九个源文件拼接生成（开头多 9 行分隔注释），行号整体后移；按函数名（`gateFor` / `request`）在 `client/hooks.js` 里查找更稳。
 
@@ -82,7 +82,7 @@ request(mode, forDraft, force = false, delayOverride = null, explicit = false)
 |---|---|---|---|
 | A | G4a 与 G4b 顺序：先「刚发过」还是先「已有结果」 | 先去重（G4a），再查 store（G4b） | **保持**。去重是无成本的本地判断，store 查询要取快照 |
 | B | G6 只对 `compose` 生效 | 是 | **保持**。`next` 没有「增量覆盖」的概念，`inFlightCovers` 的语义用不上 |
-| C | 手动是否该 `force` | 是，且额外带 `explicit` | **保持**。旧建议「不 force」只看到了重复计费的风险，漏掉了 G5c：Esc 之后同一份草稿的手动请求会被永久拦下（本次 PR 修的 bug）。手动失败后安全网仍会重试，成本有界 |
+| C | 手动是否该 `force` | 是，且额外带 `explicit` | **保持**。旧建议「不 force」只看到了重复计费的风险，漏掉了 G5c：Esc 之后同一份草稿的手动请求会被永久拦下（本次 PR 修的 bug）。仅手动模式下，失败后仅在用户再次请求时重试 |
 
 ## 7. 迁移怎么验证「没变行为」
 
