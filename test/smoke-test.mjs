@@ -7662,7 +7662,7 @@ group('host: the per-session ledger')
     assert.equal(merged.adoptedUnknown, 3)
   })
 
-check('the manifest admits 0.2 and only the verified 0.3.0-alpha.1 and 0.3.0-rc.1 hosts', () => {
+check('the manifest admits 0.2 and only verified 0.3 prereleases', () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'))
   const range = manifest.engines?.dsh ?? ''
@@ -7671,11 +7671,11 @@ check('the manifest admits 0.2 and only the verified 0.3.0-alpha.1 and 0.3.0-rc.
   // dsh-app-boot uses includePrerelease in 0.2.1-rc.2, 0.2.2-rc.5 and 0.2.3-alpha.4.
   // See https://github.com/yugyq/dsh-composer-quill/issues/21.
   const hostOptions = { includePrerelease: true }
-  for (const version of ['0.2.1-rc.2', '0.2.2', '0.2.2-rc.5', '0.2.3-alpha.4', '0.2.9-beta.1', '0.2.10-beta.1', '0.3.0-alpha.1', '0.3.0-rc.1']) {
+  for (const version of ['0.2.1-rc.2', '0.2.2', '0.2.2-rc.5', '0.2.3-alpha.4', '0.2.9-beta.1', '0.2.10-beta.1', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2']) {
     assert.equal(satisfies(version, range, hostOptions), true, `${version} must be admitted`)
   }
   for (const version of ['0.1.9', '0.2.1-rc.1', '0.3.0-0', '0.3.0-alpha.0', '0.3.0-alpha.1.20261212.1',
-    '0.3.0-alpha.2', '0.3.0-rc.0', '0.3.0-rc.1.1', '0.3.0-rc.2', '0.3.0', '0.3.1-alpha.1', '0.4.0-alpha.1']) {
+    '0.3.0-alpha.2', '0.3.0-rc.0', '0.3.0-rc.1.1', '0.3.0-rc.2.1', '0.3.0-rc.3', '0.3.0', '0.3.1-alpha.1', '0.4.0-alpha.1']) {
     assert.equal(satisfies(version, range, hostOptions), false, `${version} must be refused`)
   }
 })
