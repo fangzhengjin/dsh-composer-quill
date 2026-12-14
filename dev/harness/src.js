@@ -46,7 +46,7 @@ window.fetch = async (url, init) => {
     const zero = { calls: 0, void: 0, input: 0, output: 0, cacheRead: 0, costMicro: 0, uncosted: 0 }
     const snapshot = {
       lifetime: { ...zero, calls: 147, input: 118000, output: 7000, costMicro: 42000 },
-      today: { ...zero, calls: 12, input: 9600, output: 600, costMicro: 3400 },
+      today: { ...zero, calls: 12, input: 873, cacheRead: 2048, output: 600, costMicro: 3400 },
       session: { ...zero, calls: 3, input: 2400, output: 150, costMicro: 900 },
       byMode: {},
       byModel: {},

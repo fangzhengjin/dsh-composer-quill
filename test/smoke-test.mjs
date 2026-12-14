@@ -4476,6 +4476,20 @@ group('host: usage')
   })
 
 
+  check('cost adds independent DSH input buckets even when cache reads exceed fresh input', () => {
+    const at = new Date('2026-12-14T04:32:00Z')
+    const model = 'deepseek-flash'
+    const usage = { inputTokens: 158, cacheReadTokens: 512, outputTokens: 17 }
+    assert.ok(Math.abs(estimateCost({ model, at, usage }) * 1e6 - 35.436) < 1e-9)
+    const withWrite = { ...usage, cacheWriteTokens: 100 }
+    assert.ok(Math.abs(estimateCost({ model, at, usage: withWrite }) * 1e6 - 50.436) < 1e-9)
+    resetUsage()
+    noteUsage({ model, at, usage, mode: 'compose', sessionId: 'disjoint' })
+    assert.equal(usageSnapshot().lifetime.costMicro, 35)
+    assert.equal(usageSnapshot().lifetime.input, 158)
+    assert.equal(usageSnapshot().lifetime.cacheRead, 512)
+  })
+
   check('cost uses the cache-hit rate for cached input', () => {
     const offPeak = new Date(Date.UTC(2026, 10, 22, 12, 0))
     const cost = estimateCost({
@@ -4483,8 +4497,8 @@ group('host: usage')
       usage: { inputTokens: 1_000_000, cacheReadTokens: 900_000, outputTokens: 0 },
       at: offPeak,
     })
-    // 100k fresh at 0.15 + 900k cached at 0.003 = 0.015 + 0.0027
-    assert.equal(Math.abs(cost - 0.0177) < 1e-9, true, String(cost))
+    // DSH reports 1M uncached plus 900k read from cache.
+    assert.equal(Math.abs(cost - 0.1527) < 1e-9, true, String(cost))
     assert.equal(estimateCost({ model: 'unknown-model', usage: { inputTokens: 1 }, at: offPeak }), null)
   })
 
@@ -6202,8 +6216,8 @@ group('every rule table has one check that would notice a missing row')
     const usage = { inputTokens: 1000, cacheReadTokens: 400, outputTokens: 200 }
     const peak = hostApi.estimateCost({ model: 'deepseek-v4-pro', usage, at: new Date('2026-11-30T02:00:00Z') })
     const offPeak = hostApi.estimateCost({ model: 'deepseek-v4-pro', usage, at: new Date('2026-11-30T05:00:00Z') })
-    assert.equal(Math.abs(peak - (600 * 1.32 + 400 * 0.044 + 200 * 3.96) / 1_000_000) < 1e-12, true, String(peak))
-    assert.equal(Math.abs(offPeak - (600 * 0.66 + 400 * 0.022 + 200 * 1.98) / 1_000_000) < 1e-12, true, String(offPeak))
+    assert.equal(Math.abs(peak - (1000 * 1.32 + 400 * 0.044 + 200 * 3.96) / 1_000_000) < 1e-12, true, String(peak))
+    assert.equal(Math.abs(offPeak - (1000 * 0.66 + 400 * 0.022 + 200 * 1.98) / 1_000_000) < 1e-12, true, String(offPeak))
     assert.equal(peak > offPeak, true)
   })
 
@@ -7754,7 +7768,7 @@ await checkAsync('usage ledger merges processes and persists reset across restar
   execFileSync(process.execPath, [fileURLToPath(new URL('./ledger-regression.mjs', import.meta.url))], { stdio: ['ignore', 'pipe', 'pipe'] })
 })
 
-if (filterArg === undefined) {
+function checkDocumentationCounts() {
   const readDoc = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8')
   const scenarioText = readDoc('dev/verify/verify_daily.py')
   const scenarios = Number(/EXPECTED_SCENARIOS = (\d+)/.exec(scenarioText)?.[1] ?? Number.NaN)
@@ -8237,6 +8251,9 @@ await checkAsync('the host closes an echoed reply instead of painting it', async
   const done = sent.find((item) => item.event === 'done')
   assert.ok(done && done.data.reason === 'echo', `the stream must end with reason echo, saw ${JSON.stringify(done?.data)}`)
 })
+
+// Check the published count only after the last test has run.
+if (filterArg === undefined) checkDocumentationCounts()
 
 const elapsed = slow.reduce((total, entry) => total + entry.ms, 0)
 const worst = [...slow].sort((left, right) => right.ms - left.ms).slice(0, 3)

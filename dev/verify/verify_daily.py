@@ -1819,6 +1819,7 @@ def main() -> int:
             panel is not None
             and "147" in panel
             and "12 次" in panel
+            and "2.9k 入" in panel
             and ("累计" in panel or "usage.lifetime" in panel),
             f"面板={(panel or '')[:80]!r}",
         )

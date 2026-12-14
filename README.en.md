@@ -48,7 +48,7 @@ Change the accept, dismiss, and manual request shortcuts in **Settings → Quill
 
 ## Settings and usage
 
-Open **Settings → Quill** to toggle Next message and Completion independently. In manual mode, use the shortcut or click Retry. Acceptance and failure never trigger a new request automatically. A single request may require multiple model calls, each counted in Usage. Usage shows today's and lifetime calls, tokens, estimated costs, and recent acceptance activity by session.
+Open **Settings → Quill** to toggle Next message and Completion independently. In manual mode, use the shortcut or click Retry. Acceptance and failure never trigger a new request automatically. A single request may require multiple model calls, each counted in Usage. Input totals include cache reads and writes. Estimates apply per call and older amounts stay unchanged. Quill saves calls and acceptances promptly in the background. A forced shutdown can still interrupt a write. Usage shows today's and lifetime calls, tokens, estimated costs, and recent acceptance activity by session.
 
 ![Quill settings in DSH, showing the suggestion switches and shortcuts in Chinese](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/settings.png)
 

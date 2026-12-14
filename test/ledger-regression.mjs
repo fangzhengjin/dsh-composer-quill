@@ -21,7 +21,7 @@ const env = {
 function inHost(source) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['--input-type=module', '-e',
-      `import { __test as host } from ${JSON.stringify(hostUrl)}; ${source}`], {
+      `import { apply, __test as host } from ${JSON.stringify(hostUrl)}; ${source}`], {
       env, stdio: ['ignore', 'ignore', 'pipe'],
     })
     let errors = ''
@@ -76,6 +76,45 @@ try {
     await host.loadUsage();
     if (host.usageSnapshot().lifetime.calls !== 0) throw Error('legacy totals resurrected');
   `)
+  // Nothing keeps these hosts running after the last event. No explicit
+  // flush, sleep, or dispose hook should be necessary for a natural exit.
+  await Promise.all([1, 2, 3, 4].map(writer => inHost(`
+    await host.loadUsage();
+    const sessionId = 'exit-${writer}';
+    host.noteUsage({ mode: 'compose', model: 'fixture', sessionId });
+    host.noteAdoption(sessionId);
+  `)))
+  const closed = await readLedger()
+  assert.equal(closed.lifetime.calls, 4, 'quick exits must persist each call once')
+  for (const writer of [1, 2, 3, 4]) {
+    assert.equal(closed.sessions[`exit-${writer}`].calls, 1)
+    assert.equal(closed.sessions[`exit-${writer}`].adopted, 1)
+  }
+
+  // A host that awaits plugin disposal can stop immediately afterwards.
+  await inHost(`
+    let dispose;
+    apply({ effect(setup) { dispose = setup(); }, inject() {} });
+    host.noteAdoption('unload');
+    await dispose();
+    process.exit(0);
+  `)
+  assert.equal((await readLedger()).sessions.unload?.adopted, 1, 'await disposal before stopping')
+  // Force a transient read error. The next event must promote the
+  // background retry to a normal write and preserve both increments.
+  const retryDir = join(dir, 'retry')
+  const blocked = join(retryDir, ledgerName)
+  await mkdir(blocked, { recursive: true })
+  await inHost(`
+    import { rmdir } from 'node:fs/promises';
+    process.env.DSH_COMPOSER_QUILL_STATE_DIR = ${JSON.stringify(retryDir)};
+    host.noteAdoption('retry');
+    if (await host.flushUsage()) throw Error('expected blocked write');
+    await rmdir(host.usageLedgerPath());
+    host.noteAdoption('retry');
+  `)
+  const retried = JSON.parse(await readFile(blocked, 'utf8'))
+  assert.equal(retried.sessions.retry.adopted, 2)
   console.log('Ledger regression checks passed')
 } finally {
   await rm(dir, { recursive: true, force: true })

@@ -1,6 +1,6 @@
 # 接口与流式协议
 
-> 适用版本：0.35.0 ｜ 五条路由、两种响应形态（JSON / SSE）
+> 适用版本：0.35.1 ｜ 五条路由、两种响应形态（JSON / SSE）
 
 ## 1. 鉴权
 
@@ -143,6 +143,10 @@ start{full} → done{reason:'unchanged', cached:true}  // 缓存里记着「无�
 SSE 路径的状态码在 `flushHeaders()` 之前确定：会话不活会在发流之前就返回 409，而不是伪装成 200 + error 帧。
 
 `/composer-quill/usage` 的响应除 `today`/`session`/`lifetime`/`byModel` 外，还带 `sessions`（按 `lastAt` 降序，最多 20 行，每行 `sessionId/calls/adopted/lastAt`）与 `adoptedUnknown`（没有会话 id 的采纳数）。
+
+DSH 的 `inputTokens`、`cacheReadTokens`、`cacheWriteTokens` 是三项独立的输入计数。账本分别保存为 `input`、`cacheRead`、`cacheWrite`。面板显示三者之和。费用估算将普通输入和写入按未命中价计算，读取按命中价计算，输出按输出价计算。历史金额不重算。依据为 @deepseek-ai/dsh-token-meter 0.3.0-rc.1 的 `usageTokens()`、@deepseek-ai/dsh-llm-deepseek 同版本的 `translate()` 和 [DeepSeek 公开价格表](https://api-docs.deepseek.com/quick_start/pricing/)。
+
+调用和采纳在当前事件循环中合并，随后异步写入共享账本。首次保存的定时器保持进程活跃，写盘失败后保留增量并安排 2 秒后重试，重试定时器不阻止进程退出。新记录可提前触发重试。插件卸载时返回写盘任务，供宿主等待。强制终止进程或持续写入失败仍可能丢失未保存的记录。
 
 带令牌的 `POST /composer-quill/usage` 也接受 `{"diagnostics":true}`，返回 `{diagnostics:{dshVersion,hostVersion,source,clientBundle}}`。该查询只读，优先于同一请求中的 `reset`。无法识别的宿主版本为 `null`，无法确认的安装来源为 `unknown`。
 

@@ -1579,7 +1579,9 @@ function estimateCost({ model, usage, at } = {}) {
   const input = Number(usage.inputTokens) || 0
   const cacheRead = Number(usage.cacheReadTokens) || 0
   const output = Number(usage.outputTokens) || 0
-  const fresh = Math.max(0, input - cacheRead)
+  // DSH's token meter sums independent input, cache-read and cache-write
+  // counters. Newly written tokens use the miss rate in this two-rate table.
+  const fresh = Math.max(0, input) + Math.max(0, Number(usage.cacheWriteTokens) || 0)
   return (fresh * price.miss[peak] + cacheRead * price.hit[peak] + output * price.output[peak]) / 1_000_000
 }
 
@@ -1952,14 +1954,18 @@ function applyPending(history, pending, resetAt) {
 }
 
 let usageFlushTimer = null
-/** Coalesce writes: a burst of calls should not mean a burst of fsyncs. */
-function scheduleUsageFlush() {
-  if (usageFlushTimer !== null) return
+// Batch events from the same turn. Keep the first write alive through
+// natural process exit, but never keep a host running just to retry an error.
+function scheduleUsageFlush(retry = false) {
+  if (usageFlushTimer !== null) {
+    if (retry || usageFlushTimer.hasRef()) return
+    clearTimeout(usageFlushTimer)
+  }
   usageFlushTimer = setTimeout(() => {
     usageFlushTimer = null
     flushUsage().catch(() => {})
-  }, 2000)
-  if (typeof usageFlushTimer?.unref === 'function') usageFlushTimer.unref()
+  }, retry ? 2000 : 0)
+  if (retry) usageFlushTimer.unref()
 }
 
 // Each writer owns a unique ticket. Publishing "choosing" before reading the
@@ -2050,6 +2056,12 @@ async function writeLedger(target, ledger) {
 }
 
 function flushUsage(options = {}) {
+  // An explicit flush takes over the scheduled batch. A redundant queued
+  // flush could otherwise consume changes intended for a subsequent reset.
+  if (usageFlushTimer !== null) {
+    clearTimeout(usageFlushTimer)
+    usageFlushTimer = null
+  }
   return queueLedger(async () => {
     if (!usageLedger.dirty && !options.clear) return false
     const target = usageLedgerPath()
@@ -2084,7 +2096,7 @@ function flushUsage(options = {}) {
       })
     } catch (error) {
       trace('usage-flush-failed', { code: error.code ?? 'write' })
-      if (usageLedger.dirty) scheduleUsageFlush()
+      if (usageLedger.dirty) scheduleUsageFlush(true)
       return false
     }
   })
@@ -3262,11 +3274,10 @@ export function apply(ctx) {
   loadUsage()
     .then((data) => trace('usage-restored', { entries: data.lifetime?.calls ?? 0 }))
     .catch(() => {})
-  // A pending debounced write must not outlive the plugin.
+  // Let hosts that await cleanup finish any in-flight and pending writes.
   const dispose = () => {
     cancelSave()
-    if (usageFlushTimer !== null) { clearTimeout(usageFlushTimer); usageFlushTimer = null }
-    flushUsage().catch(() => {})
+    return flushUsage().catch(() => false)
   }
   if (typeof ctx.effect === 'function') ctx.effect(() => dispose)
   else if (typeof ctx.on === 'function') ctx.on('dispose', dispose)

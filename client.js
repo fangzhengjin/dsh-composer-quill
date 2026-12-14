@@ -29,8 +29,8 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.35.0'
-    const CLIENT_REVISION = 'aa2a69103951'
+    const BUILD = '0.35.1'
+    const CLIENT_REVISION = '149823df04b7'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -5176,7 +5176,8 @@ const COVERED_DEBOUNCE_MS = 1200
           ? '—'
           : t('usage.line')
             .replace('{calls}', String(bucket.calls))
-            .replace('{input}', formatTokens(bucket.input))
+            .replace('{input}', formatTokens((Number(bucket.input) || 0)
+              + (Number(bucket.cacheRead) || 0) + (Number(bucket.cacheWrite) || 0)))
             .replace('{output}', formatTokens(bucket.output))
             .replace('{cost}', formatCost(bucket.costMicro, rate))))
 

@@ -738,7 +738,8 @@
           ? '—'
           : t('usage.line')
             .replace('{calls}', String(bucket.calls))
-            .replace('{input}', formatTokens(bucket.input))
+            .replace('{input}', formatTokens((Number(bucket.input) || 0)
+              + (Number(bucket.cacheRead) || 0) + (Number(bucket.cacheWrite) || 0)))
             .replace('{output}', formatTokens(bucket.output))
             .replace('{cost}', formatCost(bucket.costMicro, rate))))
 
