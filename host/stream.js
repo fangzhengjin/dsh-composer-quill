@@ -5,6 +5,7 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
   let head = ''
   let mode = null
   let waitForFinal = false
+  let previous = ''
   const marker = /^rewrite\s*[:：]\s*/i
   // A control word or legacy JSON wrapper may declare a rewrite. Wait for
   // the parser to choose the authoritative mode before making it actionable.
@@ -13,6 +14,13 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
     // A bracket can start a split redaction placeholder. Keep the remaining
     // bytes private until the final parser has checked the whole reply.
     if (text.includes('[')) waitForFinal = true
+    // A closing or length clause can span deltas. Hold its start until the
+    // final append parser decides whether it belongs to the suggestion.
+    if (mode === 'append' && !waitForFinal) {
+      const preview = previous + text
+      if (/(?:^|[，,。.!！?？；;\n])\s*(?:谢|非常感谢|多谢|(?:请)?(?:控制在|不超过|限制在|限于|最多|至少|限)|[0-9０-９]|thank|(?:in |keep it )?(?:under|within|at most|no more than|up to))/i.test(preview)) waitForFinal = true
+      previous = preview.slice(-32)
+    }
     if (!waitForFinal && text !== '') send('delta', { text })
   }
   function decide() {
@@ -72,6 +80,7 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
     if (mode !== null) send('retract', { mode: 'append' })
     mode = null
     waitForFinal = false
+    previous = ''
   }
 
   function fallback() {

@@ -229,6 +229,56 @@ check('parseSentence reads a fallback sentence', () => {
   assert.equal(host.__test.parseSentence('```json\n{"sentence":"顺便给出复现步骤"}\n```'), '顺便给出复现步骤')
 })
 
+check('completion prompts stop at the missing item without inventing a length or sign-off', () => {
+  for (const rules of [host.__test.COMPOSE_RULES, host.__test.SHORT_RULES, host.__test.SENTENCE_RULES]) {
+    assert.ok(rules.includes('word or character limit'))
+    assert.ok(rules.includes('thanks or a sign-off'))
+  }
+  assert.ok(host.__test.SENTENCE_RULES.includes('Stop after the missing item'))
+})
+
+check('append and fallback drop only detached unrequested limits and thanks', () => {
+  const { parseComposeReply, parseSentence } = host.__test
+  for (const [draft, reply, want] of [
+    ['请整理摘要。', '需包含要点和结论，不超过300字。', '需包含要点和结论。'],
+    ['请整理摘要。', '请用要点形式，控制在200字以内。', '请用要点形式。'],
+    ['请整理摘要。', '请用要点形式，控制在２００字以内，谢谢！', '请用要点形式。'],
+    ['请整理摘要。', '控制在200字以内。', null],
+    ['请整理摘要。', '谢谢！', null],
+    ['再列出', '所有报错行，谢谢。', '所有报错行。'],
+    ['列名为姓名和', '截止日期，谢谢！', '截止日期。'],
+    ['Please summarize.', 'Use bullets, under 200 words. Thanks!', 'Use bullets.'],
+    ['Please list', 'the failed jobs, thank you.', 'the failed jobs.'],
+  ]) {
+    const expected = want === null ? null : draft + (/^[A-Za-z]/.test(draft) ? ' ' : '') + want
+    const parsed = parseComposeReply(reply, draft)
+    assert.equal(parsed?.text ?? null, expected, reply)
+    const sentence = parseSentence(JSON.stringify({ sentence: reply }), draft)
+    assert.equal(sentence && host.__test.joinSentence(draft, sentence), expected, reply)
+  }
+})
+
+check('user-provided limits, quoted text and substantive gratitude survive', () => {
+  const { parseComposeReply, parseSentence } = host.__test
+  const context = JSON.stringify([{ role: 'user', text: '长度限制为 200 字。' }])
+  const tail = '请用要点形式，控制在200字以内。'
+  assert.equal(parseSentence(tail, '请整理摘要。', 'zh', context), tail)
+  assert.equal(parseComposeReply(tail, '请整理摘要。', { context }).tail, tail)
+  assert.equal(parseSentence(tail, '请写 200 字的摘要。'), tail)
+  assert.equal(parseSentence(tail, '原文1200字，压缩到200字。'), tail)
+  for (const draft of ['原文1200字。', '文件大小200字节。', '第200条反馈。']) {
+    assert.equal(parseSentence(tail, draft), '请用要点形式')
+  }
+  assert.equal(parseSentence(tail, '请整理摘要。', 'zh', context.replace('user', 'assistant')), '请用要点形式')
+  assert.equal(parseSentence('Use bullets, under 200 words.', 'Write 200 words.'), 'Use bullets, under 200 words.')
+  assert.equal(parseSentence('谢谢。', '请在结尾表示感谢。'), '谢谢。')
+  for (const kept of ['请保留“谢谢”。', '请检查第200字是否缺失。', '请保留 300 字节的数据。', '谢谢你的具体建议。', 'Thanks to caching, the job ran faster.']) {
+    assert.equal(parseSentence(kept, '整理'), kept)
+  }
+  assert.equal(parseSentence('标题，谢谢。', '请用“谢谢”结尾。'), '标题，谢谢。')
+  assert.equal(parseComposeReply('REWRITE: 请帮我整理这份报告，谢谢。', '请帮我整理这份报吿，谢谢。').text, '请帮我整理这份报告，谢谢。')
+})
+
 check('joinSentence glues a sentence the way a person would', () => {
   const { joinSentence } = host.__test
   assert.equal(joinSentence('帮我看下这个报错。', '请把行号贴上。'), '帮我看下这个报错。请把行号贴上。')
@@ -3329,6 +3379,12 @@ group('host: compose prompt')
     // The sentence fallback used to carry no roles at all: the transcript block named
     // neither side, so its answer could be written as the assistant.
     assert.equal(api.SENTENCE_RULES.includes('the assistant lines are the other party, never yours'), true)
+    // A rejected first attempt says nothing about whether the draft is complete.
+    const fallback = api.sentencePrompt({ draft: '按时间排序，再列出', context: '[]' })
+    assert.ok(!fallback.includes('finished message'))
+    assert.ok(fallback.includes('按时间排序，再列出'))
+    assert.ok(api.SENTENCE_RULES.includes('If the draft is unfinished, complete its current phrase or list directly'))
+    assert.ok(api.SENTENCE_RULES.includes('If the draft is complete, you may append one short sentence'))
   })
 
   check('a tail that only adds a closing remark is not worth writing', () => {
@@ -3534,6 +3590,21 @@ group('host: one question for both transports')
     assert.equal(both.sse[1].prompt.includes('Conversation digest'), true)
     assert.equal(both.answer.fallback, 'sentence')
     assert.equal(both.frames.at(-1).data.fallback, 'sentence')
+    const draft = '帮我把这段构建日志按时间排序，再列出'
+    for (const tail of ['再汇总各步骤耗时', '只列出错误和警告相关的行。', '再只保留错误和警告两类。']) {
+      const rejected = await askBoth(draft, ['SKIP', tail])
+      assert.equal(rejected.answer.text, null, tail)
+      assert.equal(rejected.frames.at(-1).data.reason, 'unchanged', tail)
+      assert.equal(rejected.frames.some(frame => frame.event === 'final'), false)
+      assert.equal(rejected.json.length, 2)
+      assert.equal(rejected.sse.length, 2)
+    }
+    for (const tail of ['再试次数和最后一次错误。', '只读文件的路径。', '各步骤耗时。']) {
+      const kept = await askBoth(draft, ['SKIP', tail])
+      assert.equal(kept.answer.text, draft + tail)
+    }
+    const complete = await askBoth('帮我把这段构建日志按时间排序。', ['SKIP', '再汇总各步骤耗时。'])
+    assert.equal(complete.answer.fallback, 'sentence')
     const empty = await askBoth('帮我整理构建日志', ['', ''])
     const short = await askBoth('帮', [''])
     assert.equal(short.cachedStream, undefined, 'a silent short stream should allow a fresh retry')
@@ -4772,6 +4843,20 @@ group('host: stream telemetry')
       assert.ok(!res.frames().includes('event: delta'), res.frames())
       assert.equal(res.frames().includes('event: final'), index === 1)
       if (index === 1) assert.ok(res.frames().includes('请保留原始时间戳。'))
+    }
+  })
+
+  await checkAsync('quality: a split closing or limit cannot be accepted from the preview', async () => {
+    for (const [i, chunks] of [['谢', '谢。'], ['控制在', '200', '字以内。']].entries()) {
+      const ctx = mkCtx(async function* () {
+        for (const text of ['所有相关文件的路径和具体报错行号，', ...chunks]) yield { type: 'text-delta', text }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })
+      const res = mkRes()
+      await composeStream(ctx, { sessionId: 'quality-closing-' + i, draft: qualityDraft, locale: 'zh' }, res, new AbortController().signal)
+      assert.ok(res.frames().includes('event: final'), res.frames())
+      assert.ok(res.frames().includes('所有相关文件的路径和具体报错行号。'), res.frames())
+      assert.ok(!/谢|控制在|200字|"text":"200"/.test(res.frames()), res.frames())
     }
   })
 
